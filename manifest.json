@@ -1,0 +1,25 @@
+{
+  "name": "LITHIUM",
+  "short_name": "LITHIUM",
+  "description": "LITHIUM — SSC Eduquity Mock Portal, PDF Converter & Important Questions Hub",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#07142b",
+  "theme_color": "#07142b",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
