@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LITHIUM — SSC Mock &amp; Important Questions</title>
+
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#07142b" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="LITHIUM" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="stylesheet" href="./style.css" />
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+</head>
+<body>
+
+  <canvas id="mathWallpaperCanvas"></canvas>
+
+  <!-- Hidden Reliable File Pickers -->
+  <input id="builderPdfFileInput" type="file" class="sr-file-input" accept="*/*" onchange="handlePdfFileSelect(event)" />
+  <input id="impBatchImagesInput" type="file" class="sr-file-input" accept="image/*" multiple onchange="handleBatchImpImages(event)" />
+
+  <!-- 3D Splash Screen -->
+  <div id="splashScreen" onclick="dismissSplash()">
+    <div class="splash-ring"><img id="splashAppLogo" src="./icon-192.png" class="splash-logo" alt="LITHIUM" /></div>
+    <div class="splash-title">LITHIUM</div>
+    <div class="splash-sub">CREATE • ATTEND • MASTER</div>
+  </div>
+
+  <!-- Fullscreen Image Zoom Lightbox -->
+  <div id="imgLightbox" class="modal-overlay hidden" onclick="closeImgLightbox()">
+    <div class="modal-topbar" onclick="event.stopPropagation()">
+      <strong id="lightboxTitle">Image Preview</strong>
+      <button class="btn btn-outline btn-sm" onclick="closeImgLightbox()">&#10005; Close</button>
+    </div>
+    <img id="lightboxImg" class="lightbox-img" onclick="event.stopPropagation()" alt="Zoomed Question" />
+  </div>
+
+  <!-- Built-In In-App PDF Reader Modal -->
+  <div id="pdfReaderModal" class="modal-overlay hidden">
+    <div class="modal-topbar">
+      <strong id="pdfReaderTitle">PDF Viewer</strong>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <button class="btn btn-outline btn-sm" onclick="pdfReaderPrev()">&#8592; Prev</button>
+        <span id="pdfReaderPageLabel" style="font-size:0.86rem;">Page 1 / 1</span>
+        <button class="btn btn-outline btn-sm" onclick="pdfReaderNext()">Next &#8594;</button>
+        <button class="btn btn-outline btn-sm" onclick="pdfReaderZoom(0.25)">+</button>
+        <button class="btn btn-outline btn-sm" onclick="pdfReaderZoom(-0.25)">-</button>
+        <button class="btn btn-primary btn-sm" onclick="downloadActiveImpPdf()">Download</button>
+        <button class="btn btn-submit btn-sm" onclick="closePdfReader()">&#10005; Close</button>
+      </div>
+    </div>
+    <div class="pdf-canvas-wrap">
+      <canvas id="pdfReaderCanvas"></canvas>
+    </div>
+  </div>
+
+  <!-- Universal PWA Install Guide Modal -->
+  <div id="installModal" class="modal-overlay hidden" onclick="closeInstallModal()">
+    <div class="card" style="max-width:460px; width:100%; margin:auto;" onclick="event.stopPropagation()">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="color:var(--edu-navy); font-size:1.1rem;">&#128242; Install LITHIUM on Home Screen</h3>
+        <button class="btn btn-outline btn-sm" onclick="closeInstallModal()">&#10005;</button>
+      </div>
+      <p style="font-size:0.86rem; color:var(--muted); margin-bottom:12px;">
+        Get instant full-screen access &amp; offline support right from your home screen.
+      </p>
+      <div id="installGuideBody" class="item-box" style="background:#eff6ff; border-color:#93c5fd; font-size:0.88rem; line-height:1.6;"></div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:12px;">
+        <button id="modalNativeInstallBtn" class="btn btn-save hidden" style="flex:1;" onclick="triggerNativeInstall()">&#11015; Install Now</button>
+        <button class="btn btn-primary" style="flex:1;" onclick="copyAppLink(this)">&#128279; Copy App Link</button>
+        <button class="btn btn-outline" onclick="closeInstallModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Side Navigation Drawer (Sections Menu) -->
+  <div id="mainNavBackdrop" class="drawer-backdrop" onclick="closeMainNav()"></div>
+  <aside id="mainNavDrawer" class="side-drawer" aria-hidden="true">
+    <div class="drawer-header">
+      <h3>LITHIUM Sections</h3>
+      <button class="close-drawer-btn" onclick="closeMainNav()">&#10005; Close</button>
+    </div>
+    <div class="side-nav-user">
+      <div style="display:flex; align-items:center; gap:9px; min-width:0;">
+        <img id="navDrawerLogo" src="./icon-192.png" class="app-logo-img" alt="LITHIUM" />
+        <div style="min-width:0;">
+          <strong id="navUserName" style="display:block; color:var(--edu-navy); font-size:0.9rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">User</strong>
+          <span id="navUserIdent" style="font-size:0.74rem; color:var(--muted);">Account</span>
+        </div>
+      </div>
+      <button class="logout-link" onclick="logoutUser()">Logout</button>
+    </div>
+    <div class="side-nav-list">
+      <button class="side-nav-item active" data-view="home" onclick="navigateFromSide('home')">
+        <span>&#127968; Home</span>
+      </button>
+      <button class="side-nav-item" data-view="library" onclick="navigateFromSide('library')">
+        <span>&#128221; My Mocks</span>
+        <span id="navMocksCountBadge" class="side-nav-badge">0</span>
+      </button>
+      <button class="side-nav-item" data-view="builder" onclick="navigateFromSide('builder')">
+        <span>&#10024; AI PDF to Mock</span>
+      </button>
+      <button class="side-nav-item" data-view="important" onclick="navigateFromSide('important')">
+        <span>&#11088; Important Questions</span>
+        <span id="navImpCountBadge" class="side-nav-badge">0</span>
+      </button>
+      <button class="side-nav-item" data-view="history" onclick="navigateFromSide('history')">
+        <span>&#128202; Past Attempts</span>
+        <span id="navHistCountBadge" class="side-nav-badge">0</span>
+      </button>
+      <button class="side-nav-item" data-view="install" onclick="navigateFromSide('install')">
+        <span>&#128242; App, Icons &amp; Backup</span>
+      </button>
+    </div>
+  </aside>
+
+  <div class="app-content">
+    <!-- Minimal Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="mainMenuBtn" class="menu-icon-btn hidden" title="Open Sections Menu" aria-label="Open Sections Menu" onclick="openMainNav()">&#9776;</button>
+        <button id="drawerToggleBtn" class="drawer-toggle-btn hidden" onclick="openDrawer()">&#9776; Timer &amp; Palette</button>
+        <div class="brand" onclick="if(!examState.active && currentUser) switchView('home')">
+          <img id="headerAppLogo" src="./icon-192.png" class="app-logo-img" alt="LITHIUM Logo" />
+          <div>
+            <span class="brand-tag">Li • SSC CBT</span>
+            <h1>LITHIUM</h1>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button id="quickInstallBtn" class="install-pill-btn hidden" onclick="triggerNativeInstall()">&#11015; Install App</button>
+        <div id="examTopControls" class="hidden">
+          <button class="btn btn-submit" onclick="confirmSubmitExam()">Submit Exam</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- VIEW 0: LOGIN / SIGN UP / FORGOT PASSWORD -->
+    <section id="view-auth" class="auth-wrap hidden">
+      <div class="auth-card">
+        <div class="auth-header">
+          <img id="authAppLogo" src="./icon-192.png" alt="LITHIUM" />
+          <h2>LITHIUM</h2>
+          <p id="authSubtitle" style="font-size:0.84rem; color:var(--muted);">Sign in with your Phone Number or Email to manage your own mocks &amp; progress.</p>
+        </div>
+
+        <div class="auth-tabs">
+          <button id="authTabLogin" class="auth-tab-btn active" onclick="switchAuthMode('login')">Login</button>
+          <button id="authTabRegister" class="auth-tab-btn" onclick="switchAuthMode('register')">Create Account</button>
+        </div>
+
+        <div id="authErrorBox" class="auth-error hidden"></div>
+        <div id="authSuccessBox" class="auth-success hidden"></div>
+
+        <div id="authNameField" class="field hidden">
+          <label id="authNameLabel">Full Name *</label>
+          <input id="authNameInput" class="input" placeholder="e.g., Rahul Sharma" />
+        </div>
+        <div class="field">
+          <label>Phone Number or Email *</label>
+          <input id="authIdentifierInput" class="input" placeholder="10-digit Phone No. or Email address" autocomplete="username" />
+        </div>
+        <div id="authRecoveryField" class="field hidden">
+          <label id="authRecoveryLabel">Security Word (for Forgot Password, Optional)</label>
+          <input id="authRecoveryInput" class="input" placeholder="e.g., Favourite subject or nickname" />
+        </div>
+        <div class="field">
+          <label id="authPasswordLabel">PIN / Password *</label>
+          <input id="authPasswordInput" type="password" class="input" placeholder="Minimum 4 characters" autocomplete="current-password" onkeydown="if(event.key==='Enter' && authMode!=='reset') handleAuthSubmit()" />
+        </div>
+        <div id="authConfirmPassField" class="field hidden">
+          <label>Confirm New PIN / Password *</label>
+          <input id="authConfirmPassInput" type="password" class="input" placeholder="Re-enter new PIN / Password" autocomplete="new-password" onkeydown="if(event.key==='Enter') handleAuthSubmit()" />
+        </div>
+
+        <div id="authForgotRow" style="display:flex; justify-content:flex-end; margin:-4px 0 12px;">
+          <button type="button" style="background:none; border:none; color:var(--edu-blue); font-size:0.82rem; font-weight:700; cursor:pointer; text-decoration:underline;" onclick="switchAuthMode('reset')">Forgot PIN / Password?</button>
+        </div>
+
+        <button id="authSubmitBtn" class="btn btn-primary" style="width:100%; padding:11px; font-size:0.95rem;" onclick="handleAuthSubmit()">Login to LITHIUM</button>
+
+        <div id="authBackLoginRow" class="hidden" style="text-align:center; margin-top:10px;">
+          <button type="button" class="btn btn-outline btn-sm" style="width:100%;" onclick="switchAuthMode('login')">&#8592; Back to Login</button>
+        </div>
+
+        <div id="authInstallBox" style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border); text-align:center;">
+          <button id="authInstallBtn" type="button" class="btn btn-save" style="width:100%;" onclick="triggerNativeInstall()">
+            &#11015; Install App on Home Screen
+          </button>
+          <div style="font-size:0.76rem; color:var(--muted); margin-top:5px;">Works on Android, iPhone &amp; Desktop</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- EXAM TIMER & PALETTE DRAWER -->
+    <div id="drawerBackdrop" class="drawer-backdrop" onclick="closeDrawer()"></div>
+    <aside id="sideDrawer" class="side-drawer" aria-hidden="true">
+      <div class="drawer-header">
+        <h3>Timer &amp; Question Palette</h3>
+        <button class="close-drawer-btn" onclick="closeDrawer()">&#10005; Close</button>
+      </div>
+      <div class="candidate-strip">
+        <img id="drawerAppLogo" src="./icon-192.png" class="app-logo-img" alt="Logo" />
+        <div style="font-size:0.8rem;">
+          <strong id="drawerMockTitle" style="display:block; color:var(--edu-navy);">Mock Test</strong>
+          <span id="drawerCandidateMeta">Candidate</span>
+        </div>
+      </div>
+      <div class="drawer-timer-section">
+        <div id="timerBox" class="timer-box">Time Left: 15:00</div>
+        <div class="ans-summary-pill">Answered: <span id="drawerAnsCount">0</span> / <span id="drawerTotalQ">25</span></div>
+      </div>
+      <div class="palette-inner">
+        <div style="font-size:0.8rem; font-weight:700; color:var(--edu-navy); margin-bottom:8px; text-transform:uppercase;">Question Palette (Tap to Jump)</div>
+        <div id="paletteGrid" class="palette-grid"></div>
+        <div class="legend">
+          <div class="legend-item"><span id="cntAns" class="dot ans">0</span> Answered</div>
+          <div class="legend-item"><span id="cntNotAns" class="dot not-ans">0</span> Not Answered</div>
+          <div class="legend-item"><span id="cntMarked" class="dot marked">0</span> Review</div>
+          <div class="legend-item"><span id="cntNotVis" class="dot not-vis">0</span> Not Visited</div>
+        </div>
+        <button class="btn btn-submit" style="width:100%; margin-top:auto;" onclick="confirmSubmitExam()">Submit Exam</button>
+      </div>
+    </aside>
+
+    <!-- VIEW 1: 3D ANIMATED HOME WORKSPACE -->
+    <section id="view-home" class="home-3d-wrap hidden">
+      <div class="home-3d-stage">
+        <div class="atom-3d-stage" onclick="openMainNav()" style="cursor:pointer;">
+          <div class="atom-orbit o1"></div>
+          <div class="atom-orbit o2"></div>
+          <div class="atom-orbit o3"></div>
+          <img id="homeCardLogo" src="./icon-192.png" class="atom-core-logo" alt="LITHIUM" />
+        </div>
+
+        <h2 class="home-3d-title">Welcome, <span id="heroUserName">Aspirant</span></h2>
+        <p class="home-3d-sub">Select a section below or tap the <strong>&#9776;</strong> menu at top-left.</p>
+
+        <div class="tiles-3d-grid">
+          <div class="tile-3d" onclick="switchView('library')">
+            <span class="tile-3d-icon">&#128221;</span>
+            <strong>My Mocks</strong>
+            <span><span id="homeStatMocks">1</span> Saved Tests</span>
+          </div>
+          <div class="tile-3d" onclick="openPdfImporter()">
+            <span class="tile-3d-icon">&#10024;</span>
+            <strong>AI PDF to Mock</strong>
+            <span>Gemini + Smart Extract</span>
+          </div>
+          <div class="tile-3d" onclick="switchView('important')">
+            <span class="tile-3d-icon">&#11088;</span>
+            <strong>Important Qs</strong>
+            <span><span id="homeStatImp">0</span> Saved Items</span>
+          </div>
+          <div class="tile-3d" onclick="switchView('history')">
+            <span class="tile-3d-icon">&#128202;</span>
+            <strong>Past Scores</strong>
+            <span><span id="homeStatAtt">0</span> Attended</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: MY MOCKS LIBRARY -->
+    <section id="view-library" class="container hidden">
+      <div class="page-head page-head-light">
+        <div><h2>My Mocks</h2><p>Attend mocks in Eduquity CBT mode or export any mock as a formatted PDF.</p></div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-primary" onclick="openPdfImporter()">&#10024; AI Upload PDF</button>
+          <button class="btn btn-amber" onclick="openNewMockBuilder()">+ Create Mock</button>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <input id="searchMocksInput" class="input" style="flex:1; min-width:220px;" placeholder="Search mocks by title or category..." oninput="renderLibrary()" />
+        <select id="categoryFilter" class="select" onchange="renderLibrary()"><option value="ALL">All Categories</option></select>
+      </div>
+
+      <div id="mocksGrid" class="mocks-grid"></div>
+    </section>
+
+    <!-- VIEW 3: IMPORTANT QUESTIONS -->
+    <section id="view-important" class="container hidden">
+      <div class="page-head page-head-light">
+        <div>
+          <h2>&#11088; Important Questions Bank</h2>
+          <p>Save tricky questions as Text/MCQs, Question Screenshots (Images), or PDF files.</p>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-save" onclick="practiceImportantAsMock()">&#9654; Practice MCQs</button>
+          <button class="btn btn-amber" onclick="openImpForm('mcq')">+ Text / MCQ</button>
+          <button class="btn btn-primary" onclick="openImpForm('image')">&#128444; Add Image</button>
+          <button class="btn btn-outline" onclick="document.getElementById('impBatchImagesInput').click()">&#128444; Batch Images</button>
+          <button class="btn btn-teal" onclick="openImpForm('pdf')">&#128196; Add PDF</button>
+        </div>
+      </div>
+
+      <div id="impFormCard" class="card hidden" style="border-left: 5px solid var(--amber);">
+        <h3 id="impFormHeading" style="color:var(--edu-navy); margin-bottom:12px;">Add Important Question</h3>
+        <div class="builder-grid">
+          <div class="field">
+            <label>Subject *</label>
+            <select id="impSubjectInput" class="select">
+              <option value="Maths">Maths</option><option value="English">English</option>
+              <option value="Reasoning">Reasoning</option><option value="GS / GK">GS / GK</option>
+              <option value="Formula / Trick">Formula / Trick</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Format Type</label>
+            <select id="impTypeInput" class="select" onchange="toggleImpTypeFields()">
+              <option value="mcq">4-Option MCQ (Text)</option>
+              <option value="note">Direct Question / Formula (Text)</option>
+              <option value="image">Image Question (Screenshot / Photo)</option>
+              <option value="pdf">PDF Document / PDF Auto-Extract</option>
+            </select>
+          </div>
+          <div class="field"><label>Topic / Tag</label><input id="impTagInput" class="input" placeholder="e.g., Geometry, Trigonometry, Vocab" /></div>
+        </div>
+
+        <div id="impImagePanel" class="item-box hidden" style="background:#eff6ff; border-color:#93c5fd;">
+          <div class="builder-grid">
+            <div class="field">
+              <label>Question Image (Required) *</label>
+              <input id="impQImgInput" type="file" accept="image/*" class="input" onchange="previewImpFile(event, 'qImg')" />
+              <div id="impQImgStatus" style="font-size:0.78rem; color:var(--edu-navy); margin-top:4px;"></div>
+            </div>
+            <div class="field">
+              <label>Solution / Answer Image (Optional)</label>
+              <input id="impAImgInput" type="file" accept="image/*" class="input" onchange="previewImpFile(event, 'aImg')" />
+              <div id="impAImgStatus" style="font-size:0.78rem; color:var(--edu-navy); margin-top:4px;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="impPdfPanel" class="item-box hidden" style="background:#f0fdfa; border-color:#5eead4;">
+          <div class="field">
+            <label>Select PDF File *</label>
+            <input id="impPdfInput" type="file" accept="*/*" class="input" onchange="handleImpPdfSelect(event)" />
+            <div id="impPdfStatus" style="font-size:0.8rem; color:#0f766e; margin-top:4px;"></div>
+          </div>
+          <div class="field">
+            <label>How should LITHIUM add this PDF?</label>
+            <select id="impPdfModeSelect" class="select">
+              <option value="attach">Save PDF inside Important Qs (Read page-by-page inside app)</option>
+              <option value="extract">Auto-Extract all MCQs from PDF as Important Q Cards</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label id="impQTextLabel">Question / Title / Caption</label>
+          <textarea id="impQTextInput" class="textarea" rows="3" placeholder="Enter question text, or caption for your image/PDF..."></textarea>
+        </div>
+
+        <div id="impMcqOptionsBox">
+          <div class="builder-grid">
+            <div class="field"><label>Option A</label><input id="impOptA" class="input" /></div>
+            <div class="field"><label>Option B</label><input id="impOptB" class="input" /></div>
+            <div class="field"><label>Option C</label><input id="impOptC" class="input" /></div>
+            <div class="field"><label>Option D</label><input id="impOptD" class="input" /></div>
+          </div>
+          <div class="field" style="max-width:240px;">
+            <label>Correct Option</label>
+            <select id="impCorrectOpt" class="select"><option value="A">Option A</option><option value="B">Option B</option><option value="C">Option C</option><option value="D">Option D</option></select>
+          </div>
+        </div>
+
+        <div id="impDirectAnsBox" class="field hidden"><label>Answer / Key (Optional)</label><input id="impDirectAnsInput" class="input" placeholder="e.g., Option B, or 45°, or x = 5" /></div>
+        <div class="field"><label>Solution / Short Trick / Notes</label><textarea id="impExpInput" class="textarea" rows="2"></textarea></div>
+
+        <div style="display:flex; gap:8px;">
+          <button id="impSaveBtn" class="btn btn-save" onclick="saveImportantQuestion()">Save to Important Qs</button>
+          <button class="btn btn-outline" onclick="closeImpForm()">Cancel</button>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <input id="impSearchInput" class="input" style="flex:1; min-width:200px;" placeholder="Search important questions, filenames, tags..." oninput="renderImportantQuestions()" />
+        <select id="impSubjectFilter" class="select" onchange="renderImportantQuestions()">
+          <option value="ALL">All Subjects</option><option value="Maths">Maths</option><option value="English">English</option>
+          <option value="Reasoning">Reasoning</option><option value="GS / GK">GS / GK</option><option value="Formula / Trick">Formula / Trick</option>
+        </select>
+        <select id="impFormatFilter" class="select" onchange="renderImportantQuestions()">
+          <option value="ALL">All Formats</option>
+          <option value="image">Images Only</option>
+          <option value="pdf">PDFs Only</option>
+          <option value="mcq">MCQs Only</option>
+        </select>
+        <button class="btn btn-outline" onclick="toggleAllImpAnswers()">Show/Hide Answers</button>
+      </div>
+
+      <div id="importantList"></div>
+    </section>
+
+    <!-- VIEW 4: BUILDER / GEMINI AI PDF CONVERTER & MOCK PDF GENERATOR -->
+    <section id="view-builder" class="container hidden">
+      <div class="page-head page-head-light">
+        <h2 id="builderHeading">AI PDF Extractor &amp; Mock Generator</h2>
+        <button class="btn btn-outline" onclick="switchView('library')">&#8592; My Mocks</button>
+      </div>
+
+      <div class="sub-tabs">
+        <button id="tabPdfBuilder" class="btn btn-primary" onclick="switchBuilderMode('pdf')">&#10024; Gemini AI PDF Extractor</button>
+        <button id="tabVisualBuilder" class="btn btn-outline" onclick="switchBuilderMode('visual')">Visual Mock Builder</button>
+        <button id="tabJsonImport" class="btn btn-outline" onclick="switchBuilderMode('json')">Bulk JSON Import</button>
+      </div>
+
+      <div id="builderPdfPane">
+        <div class="card">
+          <!-- Gemini AI Status & API Key Configuration Bar -->
+          <div class="ai-config-bar">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span class="ai-spark-badge">&#10024; Gemini AI Engine</span>
+              <span id="geminiStatusPill" class="ai-status-pill offline">Offline Smart Mode (Add Free Key for Full AI)</span>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" onclick="toggleGeminiSettings()">&#9881; API Key &amp; Model</button>
+          </div>
+
+          <div id="geminiSettingsPanel" class="ai-settings-panel hidden">
+            <p style="font-size:0.82rem; color:#334155; margin-bottom:10px;">
+              Paste your free <strong>Google AI Studio Gemini API Key</strong> to directly read scanned PDFs, extract messy PYQs, or convert study notes into SSC mocks inside LITHIUM. Your key is stored only in this browser.
+            </p>
+            <div class="builder-grid">
+              <div class="field" style="grid-column: span 2;">
+                <label>Gemini API Key</label>
+                <div style="display:flex; gap:6px;">
+                  <input id="geminiApiKeyInput" type="password" class="input" placeholder="AIzaSy..." autocomplete="off" />
+                  <button type="button" class="btn btn-outline btn-sm" onclick="toggleGeminiKeyVisibility()">Show</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>Gemini Model</label>
+                <select id="geminiModelSelect" class="select">
+                  <option value="auto">Auto (Best Available Flash)</option>
+                  <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+                  <option value="gemini-3.6-flash">gemini-3.6-flash</option>
+                  <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <button type="button" class="btn btn-save btn-sm" onclick="saveGeminiKey()">Save Key</button>
+              <button type="button" class="btn btn-primary btn-sm" onclick="testGeminiKey()">Test Connection</button>
+              <button type="button" class="btn btn-outline btn-sm" style="color:var(--red);" onclick="clearGeminiKey()">Remove Key</button>
+              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="font-size:0.78rem; color:var(--edu-blue); font-weight:700; margin-left:auto;">Get Free Gemini Key &#8599;</a>
+            </div>
+            <div id="geminiKeyTestStatus" style="font-size:0.8rem; margin-top:8px; font-weight:600;"></div>
+          </div>
+
+          <!-- Smart Extraction Controls & Dropzone -->
+          <div class="pdf-dropzone" style="margin-bottom:16px;"
+               ondragover="event.preventDefault(); this.classList.add('dragover');"
+               ondragleave="this.classList.remove('dragover');"
+               ondrop="handlePdfDrop(event)">
+            <h3>Upload Any PDF (PYQ Paper, Scanned PDF, Notes, or Editorial)</h3>
+            <p>Gemini reads your PDF directly, filters out irrelevant noise, extracts or generates clean 4-option SSC MCQs with solutions, and builds a full CBT mock.</p>
+
+            <div class="builder-grid" style="text-align:left; margin:14px 0 12px;">
+              <div class="field">
+                <label>Extraction Mode</label>
+                <select id="pdfAiMode" class="select">
+                  <option value="auto">Auto Smart (Extract Qs or Build from Notes)</option>
+                  <option value="extract">Extract Existing Questions Only (PYQs)</option>
+                  <option value="generate">Generate New SSC MCQs from Notes</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Language Filter</label>
+                <select id="pdfLangMode" class="select">
+                  <option value="en">English Only (Clean / Translate Hindi)</option>
+                  <option value="all">Keep Original Language</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Target Questions (0 = All Found)</label>
+                <input id="pdfAiTargetCount" type="number" min="0" max="100" class="input" value="25" placeholder="25 (or 0 for all)" />
+              </div>
+              <div class="field">
+                <label>Page Range (Optional)</label>
+                <input id="pdfPageRange" class="input" placeholder="All (or e.g. 1-10)" />
+              </div>
+              <div class="field" style="grid-column: 1 / -1;">
+                <label>Topic / Exam Focus Instruction (Optional)</label>
+                <input id="pdfAiFocus" class="input" placeholder="e.g., SSC CGL tier-2 level, focus on Polity & Amendments, include RC passage..." />
+              </div>
+            </div>
+
+            <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary" onclick="document.getElementById('builderPdfFileInput').click()">&#128196; Choose PDF File</button>
+              <button type="button" id="builderPdfReanalyzeBtn" class="btn btn-amber hidden" onclick="reprocessLastPdfWithAi()">&#10024; Re-Analyze Loaded PDF</button>
+            </div>
+
+            <div id="geminiProgressWrap" class="ai-progress-wrap hidden">
+              <div class="ai-progress-bar"><div id="geminiProgressFill" class="ai-progress-fill"></div></div>
+            </div>
+            <div id="builderPdfStatus" style="margin-top:10px; font-size:0.88rem; font-weight:600; color:var(--edu-navy);"></div>
+            <div id="builderPdfPreview" class="pdf-preview-box hidden"></div>
+          </div>
+
+          <details style="margin-top:10px;" id="rawFallbackDetails">
+            <summary style="cursor:pointer; font-weight:700; color:var(--edu-navy); font-size:0.9rem;">Alternative: Paste Unstructured PDF / Notes Text</summary>
+            <div style="margin-top:10px;">
+              <div class="field"><label>Optional Mock Title</label><input id="rawPdfTitle" class="input" /></div>
+              <div class="field"><label>Paste Text (MCQs, Q&amp;A, or Study Notes)</label><textarea id="rawPdfTextArea" class="textarea" rows="8"></textarea></div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary" onclick="processRawTextWithAi()">&#10024; Convert with Gemini AI</button>
+                <button type="button" class="btn btn-outline" onclick="convertRawTextToMock()">Offline Smart Extract</button>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <div id="builderVisualPane" class="hidden">
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+            <h3 style="color:var(--edu-navy); font-size:1.05rem;">1. Mock Details, Questions &amp; Marks</h3>
+            <span id="builderMaxMarksBadge" class="cat-pill" style="margin-bottom:0; font-size:0.84rem;">Max Marks: 0</span>
+          </div>
+          <div class="builder-grid">
+            <div class="field" style="grid-column: span 2;"><label>Mock Title *</label><input id="mTitle" class="input" placeholder="e.g., SSC CGL English Mock #1" /></div>
+            <div class="field"><label>Category</label><input id="mCategory" class="input" value="SSC English (Editorial)" /></div>
+            <div class="field"><label>Duration (Minutes)</label><input id="mDuration" type="number" min="1" max="180" class="input" value="15" /></div>
+            <div class="field"><label>Correct Marks (+)</label><input id="mPosMarks" type="number" step="0.5" min="0.5" class="input" value="2" oninput="updateBuilderMaxMarks()" /></div>
+            <div class="field"><label>Negative Marks (-)</label><input id="mNegMarks" type="number" step="0.25" min="0" class="input" value="0.5" /></div>
+            <div class="field">
+              <label>Target No. of Questions</label>
+              <div style="display:flex; gap:6px;">
+                <input id="mTargetQCount" type="number" min="1" max="200" class="input" value="25" />
+                <button type="button" class="btn btn-outline btn-sm" onclick="applyBuilderTargetQCount()">Set</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+            <h3 style="color:var(--edu-navy); font-size:1.05rem;">2. Passages (RC / Cloze Split-Pane)</h3>
+            <button class="btn btn-outline btn-sm" onclick="togglePassageForm()">+ Add Passage</button>
+          </div>
+          <div id="passageFormBox" class="item-box hidden" style="background:#eff6ff; border-color:#93c5fd;">
+            <div class="field"><label>Passage Title *</label><input id="pTitleInput" class="input" /></div>
+            <div class="field"><label>Passage Text *</label><textarea id="pBodyInput" class="textarea" rows="5"></textarea></div>
+            <div style="display:flex; gap:8px;"><button class="btn btn-primary btn-sm" onclick="savePassageToBuilder()">Save Passage</button><button class="btn btn-outline btn-sm" onclick="togglePassageForm(false)">Cancel</button></div>
+          </div>
+          <div id="builderPassagesList"></div>
+        </div>
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+            <h3 style="color:var(--edu-navy); font-size:1.05rem;">3. Questions (<span id="builderQCount">0</span>)</h3>
+            <button class="btn btn-primary btn-sm" onclick="openQuestionForm()">+ Add Question</button>
+          </div>
+          <div id="questionFormBox" class="item-box hidden" style="background:#f0fdf4; border-color:#86efac;">
+            <h4 id="qFormHeading" style="margin-bottom:10px; color:#166534;">Add Question</h4>
+            <div class="builder-grid">
+              <div class="field"><label>Section / Topic</label><input id="qSectionInput" class="input" value="General English" /></div>
+              <div class="field"><label>Link to Passage</label><select id="qPassageSelect" class="select"></select></div>
+            </div>
+            <div class="field"><label>Question Text *</label><textarea id="qTextInput" class="textarea" rows="3"></textarea></div>
+            <div class="builder-grid">
+              <div class="field"><label>Option A *</label><input id="qOptA" class="input" /></div>
+              <div class="field"><label>Option B *</label><input id="qOptB" class="input" /></div>
+              <div class="field"><label>Option C *</label><input id="qOptC" class="input" /></div>
+              <div class="field"><label>Option D *</label><input id="qOptD" class="input" /></div>
+            </div>
+            <div class="builder-grid">
+              <div class="field"><label>Correct Answer *</label><select id="qCorrectSelect" class="select"><option value="A">Option A</option><option value="B">Option B</option><option value="C">Option C</option><option value="D">Option D</option></select></div>
+              <div class="field" style="grid-column: span 2;"><label>Detailed Solution / Explanation</label><textarea id="qExpInput" class="textarea" rows="2"></textarea></div>
+            </div>
+            <div style="display:flex; gap:8px;"><button class="btn btn-save btn-sm" onclick="saveQuestionToBuilder()">Save Question</button><button class="btn btn-outline btn-sm" onclick="closeQuestionForm()">Cancel</button></div>
+          </div>
+          <div id="builderQuestionsList"></div>
+        </div>
+        <div style="display:flex; gap:10px; justify-content:flex-end; flex-wrap:wrap;">
+          <button class="btn btn-outline" onclick="switchView('library')">Cancel</button>
+          <button class="btn btn-teal" onclick="exportBuilderMockAsPdf()">&#128196; Download Mock PDF</button>
+          <button class="btn btn-save" style="padding:10px 22px; font-size:0.95rem;" onclick="saveMockFromBuilder()">Save Mock &amp; Make Attendable</button>
+        </div>
+      </div>
+
+      <div id="builderJsonPane" class="hidden">
+        <div class="card">
+          <h3 style="color:var(--edu-navy); margin-bottom:8px;">Quick Bulk JSON Mock Importer</h3>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;"><button class="btn btn-outline btn-sm" onclick="loadSampleJsonTemplate()">Load Sample Template</button></div>
+          <div class="field"><textarea id="jsonImportArea" class="textarea" rows="13" style="font-family:monospace; font-size:0.82rem;"></textarea></div>
+          <button class="btn btn-save" onclick="importMockFromJson()">Import &amp; Save Mock</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 5: PAST ATTEMPTS -->
+    <section id="view-history" class="container hidden">
+      <div class="page-head page-head-light">
+        <div><h2>Past Attended Mocks</h2><p>Your personal completed mock history.</p></div>
+        <button class="btn btn-outline btn-sm" onclick="clearAllHistory()">Clear All History</button>
+      </div>
+      <div id="historyStatsRow" class="stats-row"></div>
+      <div id="historyList"></div>
+    </section>
+
+    <!-- VIEW 6: INSTALL, ICONS & BACKUP -->
+    <section id="view-install" class="container hidden">
+      <div class="card">
+        <h2 style="color:var(--edu-navy); margin-bottom:8px;">&#128242; Install LITHIUM on Your Home Screen</h2>
+        <p style="font-size:0.9rem; color:var(--muted); margin-bottom:14px;">Install LITHIUM as a standalone app on Android, iPhone, Windows, or Mac.</p>
+        <div style="display:flex; gap:18px; align-items:center; flex-wrap:wrap; background:#f8fafc; border:1px solid var(--border); padding:16px; border-radius:8px; margin-bottom:16px;">
+          <canvas id="iconPreviewCanvas" width="128" height="128" style="width:96px; height:96px; border-radius:20px; border:2px solid #cbd5e1; background:#1e2226;"></canvas>
+          <div style="flex:1; min-width:240px;">
+            <strong style="display:block; color:var(--edu-navy); margin-bottom:4px;">App Icons (`icon-192.png` &amp; `icon-512.png`)</strong>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+              <label class="btn btn-outline btn-sm" style="cursor:pointer;">Load Your Photo as Logo<input type="file" accept="image/*" style="display:none;" onchange="loadCustomLogoImage(event)" /></label>
+              <button class="btn btn-primary btn-sm" onclick="downloadIconPng(192)">Download icon-192.png</button>
+              <button class="btn btn-primary btn-sm" onclick="downloadIconPng(512)">Download icon-512.png</button>
+            </div>
+          </div>
+        </div>
+        <div class="item-box" style="background:#eff6ff; border-color:#93c5fd;">
+          <strong>Install Status</strong>
+          <p id="pwaProtocolNote" style="font-size:0.86rem; color:#1e293b; margin-top:6px;"></p>
+          <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="mainInstallBtn" class="btn btn-save" onclick="triggerNativeInstall()">&#11015; Install LITHIUM on Home Screen</button>
+            <button class="btn btn-outline" onclick="copyAppLink(this)">&#128279; Copy App Link</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="color:var(--edu-navy); margin-bottom:8px;">Account Backup &amp; Restore</h3>
+        <p style="font-size:0.88rem; color:var(--muted); margin-bottom:14px;">Export your mocks, text Important Qs, and history to a JSON file.</p>
+        <div style="display:flex; gap:12px; flex-wrap:wrap;">
+          <button class="btn btn-primary" onclick="exportAllData()">Download My Backup (.json)</button>
+          <label class="btn btn-outline" style="cursor:pointer;">Restore from Backup (.json)<input type="file" accept=".json" style="display:none;" onchange="importBackupFile(event)" /></label>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 7: INSTRUCTIONS -->
+    <section id="view-instructions" class="container hidden" style="max-width:780px;">
+      <div class="card">
+        <span class="cat-pill" id="instCategory">Category</span>
+        <h2 id="instTitle" style="color:var(--edu-navy); margin-bottom:6px;">Mock Title</h2>
+        <p style="font-size:0.9rem; color:var(--muted); margin-bottom:14px;">LITHIUM • Eduquity SSC CBT Interface</p>
+        <div class="stats-row">
+          <div class="stat-box"><strong id="instQCount">25</strong><span>Questions</span></div>
+          <div class="stat-box"><strong id="instDuration">15 Min</strong><span>Duration</span></div>
+          <div class="stat-box"><strong id="instMaxMarks">50</strong><span>Max Marks</span></div>
+          <div class="stat-box"><strong id="instMarking">+2 / -0.5</strong><span>Marking</span></div>
+        </div>
+        <ul style="margin: 0 0 18px 20px; font-size:0.92rem; color:#334155;">
+          <li style="margin-bottom:6px;">The <strong>Timer</strong> and <strong>Question Palette</strong> open only when you tap <strong>&#9776; Timer &amp; Palette</strong>.</li>
+          <li style="margin-bottom:6px;">Action controls (<strong>Previous</strong>, <strong>Save &amp; Next</strong>, <strong>Mark for Review</strong>, <strong>Clear</strong>, <strong>Zoom</strong>) are at the top.</li>
+          <li>Tap <strong>&#9734; Save Imp.</strong> anytime to bookmark a question into your Important Qs bank.</li>
+        </ul>
+        <div style="display:flex; gap:10px;">
+          <button class="btn btn-outline" onclick="switchView('library')">&#8592; Back</button>
+          <button class="btn btn-primary" style="flex:1; padding:11px;" onclick="beginActiveExam()">I am ready to begin</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 8: ACTIVE EXAM -->
+    <main id="view-exam" class="exam-main hidden">
+      <section class="right-workspace">
+        <div class="section-tabs"><span id="examPartTitle" class="sec-tab">English Comprehension</span><span id="qSectionLabel" style="font-size:0.82rem; color:var(--muted); font-weight:600;">Section</span></div>
+        <div class="top-action-bar">
+          <div class="nav-btns">
+            <button id="prevBtn" class="btn btn-outline" onclick="prevQuestion()">&#8592; Previous</button>
+            <button id="nextBtn" class="btn btn-save" onclick="saveAndNext()">Save &amp; Next &#8594;</button>
+            <button class="btn btn-review" onclick="markForReview()">Mark for Review &amp; Next</button>
+            <button class="btn btn-outline" onclick="clearResponse()">Clear Response</button>
+          </div>
+          <div class="zoom-btns"><span style="font-size:0.78rem; color:var(--muted); margin-right:4px;">Zoom:</span><button class="zoom-btn" onclick="changeZoom(-10)">A-</button><button class="zoom-btn" onclick="resetZoom()">A</button><button class="zoom-btn" onclick="changeZoom(10)">A+</button></div>
+        </div>
+        <div class="q-subheader">
+          <span id="qNumberLabel" class="q-no-badge">Question No. 1</span>
+          <div class="q-lang-box"><button id="examBookmarkBtn" class="btn btn-outline btn-sm" onclick="toggleExamQuestionImportant()">&#9734; Save Imp.</button><span id="qMarksBadge">Marks: +2.0 | -0.5</span><span>View in: <strong>English</strong></span></div>
+        </div>
+        <div id="zoomArea" class="question-zoom-area">
+          <div id="questionWorkspaceGrid">
+            <div id="passagePane" class="passage-pane hidden"><h4 id="passageTitle">Passage</h4><div id="passageContent"></div></div>
+            <div><div id="qText" class="q-text"></div><div id="optionsContainer" class="options-list"></div></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- VIEW 9: REVIEW -->
+    <section id="view-review" class="container hidden" style="max-width:1040px;">
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div><span class="brand-tag" style="margin-bottom:6px; display:inline-block;">Attempt Saved</span><h2 id="revMockTitle" style="color:var(--edu-navy);">Results</h2><p id="revDateLine" style="font-size:0.84rem; color:var(--muted);"></p></div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;"><button class="btn btn-outline" onclick="switchView('history')">Past Attempts</button><button class="btn btn-primary" onclick="switchView('library')">All Mocks</button></div>
+        </div>
+        <div class="stats-row" style="margin-top:16px; margin-bottom:0;">
+          <div class="stat-box"><strong id="resScore">0</strong><span>Final Score</span></div>
+          <div class="stat-box ok"><strong id="resCorrect">0</strong><span>Correct</span></div>
+          <div class="stat-box bad"><strong id="resWrong">0</strong><span>Incorrect</span></div>
+          <div class="stat-box"><strong id="resSkipped">0</strong><span>Unattempted</span></div>
+          <div class="stat-box"><strong id="resAccuracy">0%</strong><span>Accuracy</span></div>
+          <div class="stat-box"><strong id="resTime">00:00</strong><span>Time Taken</span></div>
+        </div>
+      </div>
+      <div class="filter-bar">
+        <button class="filter-btn active" onclick="renderReviewQuestions('all', this)">All Questions</button>
+        <button class="filter-btn" onclick="renderReviewQuestions('correct', this)">Correct</button>
+        <button class="filter-btn" onclick="renderReviewQuestions('wrong', this)">Incorrect</button>
+        <button class="filter-btn" onclick="renderReviewQuestions('skipped', this)">Unattempted</button>
+      </div>
+      <div id="solutionsList"></div>
+    </section>
+  </div>
+
+  <script src="./pdf-engine.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
