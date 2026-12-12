@@ -1,0 +1,1568 @@
+/* ==================== GEMINI AI + OFFLINE SMART PDF-TO-MOCK ENGINE ==================== */
+const GEMINI_KEY_STORAGE = "lithium_gemini_api_key_v1";
+const GEMINI_MODEL_STORAGE = "lithium_gemini_model_v1";
+const GEMINI_FALLBACK_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.6-flash",
+  "gemini-3.1-flash-lite"
+];
+
+let lastParsedPdfMock = null;
+let lastExtractedCleanText = "";
+let lastExtractedFileTitle = "Mock Test";
+let lastUploadedPdf = null; // { bytes, name, size }
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
+
+/* ==================== GEMINI AI CONFIG & KEY MANAGEMENT ==================== */
+function getGeminiApiKey() {
+  try { return (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim(); } catch { return ""; }
+}
+function getGeminiModelPref() {
+  try { return localStorage.getItem(GEMINI_MODEL_STORAGE) || "auto"; } catch { return "auto"; }
+}
+function initGeminiUi() {
+  const key = getGeminiApiKey();
+  const model = getGeminiModelPref();
+  const keyInput = document.getElementById('geminiApiKeyInput');
+  const modelSel = document.getElementById('geminiModelSelect');
+  if (keyInput) keyInput.value = key;
+  if (modelSel) modelSel.value = model;
+  updateGeminiStatusPill();
+}
+function updateGeminiStatusPill() {
+  const pill = document.getElementById('geminiStatusPill');
+  if (!pill) return;
+  const key = getGeminiApiKey();
+  if (key) {
+    const model = getGeminiModelPref();
+    pill.textContent = `Ready • ${model === 'auto' ? 'Auto Flash' : model}`;
+    pill.className = "ai-status-pill online";
+  } else {
+    pill.textContent = "Offline Smart Mode (Add Free Key for Full Gemini AI)";
+    pill.className = "ai-status-pill offline";
+  }
+}
+function toggleGeminiSettings(forceState) {
+  const panel = document.getElementById('geminiSettingsPanel');
+  if (!panel) return;
+  const show = forceState !== undefined ? forceState : panel.classList.contains('hidden');
+  panel.classList.toggle('hidden', !show);
+}
+function toggleGeminiKeyVisibility() {
+  const inp = document.getElementById('geminiApiKeyInput');
+  if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
+}
+function saveGeminiKey() {
+  const key = (document.getElementById('geminiApiKeyInput')?.value || "").trim();
+  const model = document.getElementById('geminiModelSelect')?.value || "auto";
+  const st = document.getElementById('geminiKeyTestStatus');
+  if (!key) {
+    if (st) { st.style.color = 'var(--red)'; st.textContent = "Please paste a valid Gemini API key first."; }
+    return;
+  }
+  localStorage.setItem(GEMINI_KEY_STORAGE, key);
+  localStorage.setItem(GEMINI_MODEL_STORAGE, model);
+  updateGeminiStatusPill();
+  if (st) { st.style.color = 'var(--green)'; st.textContent = "✓ Gemini API Key & Model saved locally in this browser."; }
+}
+function clearGeminiKey() {
+  localStorage.removeItem(GEMINI_KEY_STORAGE);
+  const inp = document.getElementById('geminiApiKeyInput');
+  if (inp) inp.value = "";
+  updateGeminiStatusPill();
+  const st = document.getElementById('geminiKeyTestStatus');
+  if (st) { st.style.color = 'var(--muted)'; st.textContent = "API Key removed. Switched to Offline Smart Mode."; }
+}
+async function testGeminiKey() {
+  const key = (document.getElementById('geminiApiKeyInput')?.value || getGeminiApiKey()).trim();
+  const st = document.getElementById('geminiKeyTestStatus');
+  if (!key) { st.style.color = 'var(--red)'; st.textContent = "Enter an API Key first."; return; }
+  st.style.color = 'var(--edu-navy)'; st.textContent = "Testing connection to Gemini API...";
+  try {
+    const models = await discoverAvailableFlashModels(key);
+    if (!models.length) throw new Error("Connected, but no Flash generateContent models returned.");
+    localStorage.setItem(GEMINI_KEY_STORAGE, key);
+    localStorage.setItem(GEMINI_MODEL_STORAGE, document.getElementById('geminiModelSelect')?.value || "auto");
+    updateGeminiStatusPill();
+    st.style.color = 'var(--green)';
+    st.textContent = `✓ Connected! Live Flash models available: ${models.slice(0, 3).join(", ")}`;
+  } catch (err) {
+    st.style.color = 'var(--red)';
+    st.textContent = "Connection failed: " + err.message;
+  }
+}
+
+/* ==================== GEMINI STRUCTURED API ENGINE ==================== */
+const GEMINI_MOCK_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    title: { type: "STRING" },
+    category: { type: "STRING" },
+    modeUsed: { type: "STRING" },
+    passages: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          id: { type: "STRING" },
+          title: { type: "STRING" },
+          content: { type: "STRING" }
+        },
+        required: ["id", "title", "content"]
+      }
+    },
+    questions: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          section: { type: "STRING" },
+          passageId: { type: "STRING" },
+          blankNum: { type: "INTEGER" },
+          text: { type: "STRING" },
+          optA: { type: "STRING" },
+          optB: { type: "STRING" },
+          optC: { type: "STRING" },
+          optD: { type: "STRING" },
+          answer: { type: "STRING", enum: ["A", "B", "C", "D"] },
+          explanation: { type: "STRING" }
+        },
+        required: ["section", "text", "optA", "optB", "optC", "optD", "answer", "explanation"]
+      }
+    }
+  },
+  required: ["title", "category", "questions"]
+};
+
+function uint8ToBase64(uint8) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < uint8.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, uint8.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function discoverAvailableFlashModels(apiKey) {
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+  const models = (data.models || [])
+    .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+    .map(m => m.name.replace(/^models\//, ''))
+    .filter(id => /flash/i.test(id) && !/(tts|live|audio|image|omni|robotics)/i.test(id));
+  models.sort((a, b) => b.localeCompare(a));
+  return models;
+}
+
+async function callGeminiWithFallback(apiKey, parts) {
+  const pref = getGeminiModelPref();
+  const candidates = pref !== 'auto'
+    ? [pref, ...GEMINI_FALLBACK_MODELS.filter(m => m !== pref)]
+    : [...GEMINI_FALLBACK_MODELS];
+
+  const payload = {
+    contents: [{ role: "user", parts }],
+    generationConfig: {
+      temperature: 0.25,
+      maxOutputTokens: 32768,
+      responseMimeType: "application/json",
+      responseSchema: GEMINI_MOCK_SCHEMA
+    }
+  };
+
+  let lastErr = null;
+  let triedDynamic = false;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+
+    if (res.ok) {
+      const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "";
+      if (!text) throw new Error("Gemini returned an empty response.");
+      return { json: safeParseGeminiJson(text), model };
+    }
+
+    const msg = data?.error?.message || `HTTP ${res.status}`;
+    lastErr = new Error(msg);
+
+    // If auth/permission/quota issue, stop immediately
+    if (res.status === 400 && /API_KEY_INVALID|API key not valid/i.test(msg)) throw lastErr;
+    if (res.status === 401 || res.status === 403) throw lastErr;
+
+    // On 404 (deprecated/retired model string), discover live Flash models dynamically
+    if (res.status === 404 && !triedDynamic) {
+      triedDynamic = true;
+      try {
+        const live = await discoverAvailableFlashModels(apiKey);
+        for (const lm of live) {
+          if (!candidates.includes(lm)) candidates.push(lm);
+        }
+      } catch {}
+    }
+  }
+  throw lastErr || new Error("All Gemini models failed to respond.");
+}
+
+function safeParseGeminiJson(raw) {
+  let s = String(raw || "").trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  const f = s.indexOf("{"), l = s.lastIndexOf("}");
+  if (f > 0 && l > f) s = s.slice(f, l + 1);
+  return JSON.parse(s);
+}
+
+function buildGeminiExtractionPrompt({ fileName, mode, targetCount, langMode, focusPrompt, pageRangeText }) {
+  const countRule = targetCount > 0
+    ? `Produce exactly ${targetCount} high-quality questions (or all available if the document genuinely contains fewer when in Extract mode).`
+    : `Extract or generate all relevant high-yield questions from the material (up to 60 best questions).`;
+
+  const modeRule = mode === 'extract'
+    ? `MODE = EXTRACT ONLY: Extract ONLY real exam/practice questions that appear in the document. Preserve their true intent, match any separate Answer Key or Solutions section at the end of the PDF, and ignore Telegram promos, watermarks, page footers, and unrelated ads. If an answer key or explanation is missing in the PDF, solve the question accurately and write a clear explanation.`
+    : mode === 'generate'
+    ? `MODE = GENERATE MOCK FROM STUDY MATERIAL: Treat the document as study material, notes, facts, or an editorial. Create fresh, exam-relevant SSC CGL/CHSL/NTPC-level 4-option MCQs strictly grounded in this content with smart, plausible distractors and clear solutions. If the material is a long English reading passage/editorial, put the clean passage into 'passages' and link Reading Comprehension/Vocabulary/Tone questions via 'passageId'.`
+    : `MODE = AUTO SMART: Inspect the document. If it already contains MCQs or PYQs, extract and clean every relevant question (matching answer keys & explanations, fixing broken line wraps). If it is study notes, textbook content, one-liners, or an editorial article, synthesize high-yield SSC-level 4-option MCQs strictly from the material (and include a Reading Comprehension passage in 'passages' if appropriate).`;
+
+  const langRule = langMode === 'en'
+    ? `LANGUAGE: Output strictly in clean, natural English. Remove or cleanly translate any Hindi/Devanagari fragments so there is zero bilingual clutter.`
+    : `LANGUAGE: Keep the original English/bilingual phrasing cleanly formatted without garbled characters.`;
+
+  const focusRule = focusPrompt
+    ? `USER FOCUS INSTRUCTION: ${focusPrompt}`
+    : `Keep questions relevant to competitive exams (SSC CGL / CHSL / CPO / NTPC / Banking).`;
+
+  return `You are LITHIUM AI, an expert competitive exam mock-test builder.
+Document Title Hint: "${fileName}"${pageRangeText ? ` (${pageRangeText})` : ''}
+
+${modeRule}
+${countRule}
+${langRule}
+${focusRule}
+
+STRICT QUALITY RULES:
+1. Every question MUST have 4 distinct, non-empty options (optA, optB, optC, optD), a verified correct answer ("A", "B", "C", or "D"), and a concise explanation.
+2. Never include Telegram links, page numbers, coaching advertisements, or broken fragments.
+3. For standalone questions (not tied to a passage), set passageId to "" and blankNum to 0.
+4. Set 'section' accurately (e.g., "Quantitative Aptitude", "General Awareness", "Polity", "Reading Comprehension", "Vocabulary", "Grammar", "Reasoning").
+5. Return ONLY JSON matching the requested schema.`;
+}
+
+function parsePageRange(rangeStr, maxPages) {
+  const s = String(rangeStr || "").trim();
+  if (!s || /^all$/i.test(s)) return { start: 1, end: maxPages, isSubset: false };
+  const m = s.match(/^(\d+)\s*[-–to]+\s*(\d+)$/i) || s.match(/^(\d+)$/);
+  if (!m) return { start: 1, end: maxPages, isSubset: false };
+  let start = Math.max(1, parseInt(m[1], 10) || 1);
+  let end = m[2] ? Math.min(maxPages, parseInt(m[2], 10) || maxPages) : start;
+  if (end < start) [start, end] = [end, start];
+  return { start, end, isSubset: start > 1 || end < maxPages };
+}
+
+async function renderPdfPagesAsJpegParts(pdf, startPage, endPage, maxImages = 10) {
+  const parts = [];
+  const limitEnd = Math.min(endPage, startPage + maxImages - 1);
+  for (let p = startPage; p <= limitEnd; p++) {
+    const page = await pdf.getPage(p);
+    const viewport = page.getViewport({ scale: 1.4 });
+    const canvas = document.createElement('canvas');
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+    const base64 = canvas.toDataURL('image/jpeg', 0.82).split(',')[1];
+    parts.push({ inline_data: { mime_type: "image/jpeg", data: base64 } });
+  }
+  return parts;
+}
+
+function normalizeGeminiMockObject(rawObj, fallbackTitle, modelUsed) {
+  const passages = Array.isArray(rawObj.passages)
+    ? rawObj.passages
+        .filter(p => p && p.content && p.content.trim().length > 30)
+        .map((p, idx) => ({
+          id: p.id || `p_ai_${idx + 1}`,
+          title: p.title || `Passage ${idx + 1}`,
+          isHtml: false,
+          content: p.content.trim()
+        }))
+    : [];
+
+  const passageIds = new Set(passages.map(p => p.id));
+  const questions = (Array.isArray(rawObj.questions) ? rawObj.questions : [])
+    .map(q => {
+      const ans = ['A', 'B', 'C', 'D'].includes(String(q.answer).toUpperCase())
+        ? String(q.answer).toUpperCase()
+        : 'A';
+      const pId = q.passageId && passageIds.has(q.passageId) ? q.passageId : "";
+      const out = {
+        section: String(q.section || "General Practice").trim(),
+        passageId: pId,
+        text: String(q.text || "").trim(),
+        options: {
+          A: String(q.optA ?? q.options?.A ?? "").trim(),
+          B: String(q.optB ?? q.options?.B ?? "").trim(),
+          C: String(q.optC ?? q.options?.C ?? "").trim(),
+          D: String(q.optD ?? q.options?.D ?? "").trim()
+        },
+        answer: ans,
+        explanation: String(q.explanation || "Verified by Gemini AI.").trim(),
+        _hasVerifiedAnswer: true
+      };
+      if (q.blankNum && Number(q.blankNum) > 0) out.blankNum = Number(q.blankNum);
+      return out;
+    })
+    .filter(q => q.text.length >= 6 && ['A', 'B', 'C', 'D'].every(k => q.options[k].length > 0));
+
+  return {
+    id: `mock_ai_${Date.now()}`,
+    isBuiltIn: false,
+    title: String(rawObj.title || fallbackTitle || "AI Generated Mock").trim(),
+    category: String(rawObj.category || "Gemini AI Mock").trim(),
+    durationMinutes: Math.max(5, Math.round(questions.length * 0.6)) || 15,
+    posMarks: 2,
+    negMarks: 0.5,
+    passages,
+    questions,
+    _meta: {
+      modeLabel: `Gemini AI (${modelUsed})`,
+      verifiedAnswers: questions.length,
+      explanationsMatched: questions.filter(q => q.explanation.length > 5).length,
+      usedAi: true
+    }
+  };
+}
+
+function setAiProgress(show, pct = 0) {
+  const wrap = document.getElementById('geminiProgressWrap');
+  const fill = document.getElementById('geminiProgressFill');
+  if (!wrap || !fill) return;
+  wrap.classList.toggle('hidden', !show);
+  fill.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+}
+
+/* ==================== BILINGUAL CLEANING & PDF.JS TEXT EXTRACTION ==================== */
+function getPdfLangMode() {
+  return document.getElementById('pdfLangMode')?.value || 'en';
+}
+
+function cleanBilingualLine(rawLine, langMode = 'en') {
+  let line = String(rawLine || '').replace(/\s+/g, ' ').trim();
+  if (!line) return '';
+  if (langMode === 'all' || !DEVANAGARI_RE.test(line)) return line;
+
+  if (/\s[\/|]\s/.test(line)) {
+    const parts = line.split(/\s+[\/|]\s+/);
+    const englishParts = parts.filter(part => {
+      const h = (part.match(/[\u0900-\u097F]/g) || []).length;
+      const l = (part.match(/[A-Za-z]/g) || []).length;
+      return h === 0 || l > h * 2;
+    });
+    if (englishParts.length) line = englishParts.join(' / ').trim();
+  }
+
+  const stripped = line
+    .replace(/[\u0900-\u097F।॥]+/g, ' ')
+    .replace(/\(\s*\)/g, ' ')
+    .replace(/\s+([?.!,])/g, '$1')
+    .replace(/([?.!])\s*\1+/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!stripped) return '';
+  if (/^\(?[A-Da-d1-4]\)?[\.\):\-]?$/.test(stripped)) return '';
+
+  const engWords = (stripped.match(/[A-Za-z]{2,}/g) || []).length;
+  const hasDigits = /\d/.test(stripped);
+  const isOptStart = /^\(?[A-Da-d1-4]\)?[\.\):]/.test(stripped);
+  if (!isOptStart && engWords < 2 && !hasDigits) return '';
+  if (!isOptStart && engWords === 1 && stripped.length < 8 && !hasDigits) return '';
+
+  return stripped;
+}
+
+function readFileAsUint8Array(file) {
+  return new Promise((resolve, reject) => {
+    if (file.arrayBuffer) {
+      file.arrayBuffer().then(buf => resolve(new Uint8Array(buf))).catch(() => fallbackRead());
+    } else fallbackRead();
+    function fallbackRead() {
+      const reader = new FileReader();
+      reader.onload = () => resolve(new Uint8Array(reader.result));
+      reader.onerror = () => reject(new Error("Browser blocked reading this file. Try moving it to Downloads folder."));
+      reader.readAsArrayBuffer(file);
+    }
+  });
+}
+
+async function loadPdfDocumentRobust(uint8) {
+  if (typeof pdfjsLib === 'undefined') {
+    throw new Error("PDF engine not loaded. Connect to internet once to cache it, or use Paste Raw Text.");
+  }
+  if (!String.fromCharCode(...uint8.slice(0, 5)).startsWith("%PDF")) {
+    throw new Error("Selected file does not appear to be a valid PDF.");
+  }
+  try {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    return await pdfjsLib.getDocument({ data: uint8.slice() }).promise;
+  } catch {
+    return await pdfjsLib.getDocument({ data: uint8.slice(), disableWorker: true }).promise;
+  }
+}
+
+function groupPdfItemsIntoLines(items) {
+  items.sort((a, b) => b.y - a.y || a.x - b.x);
+  const lines = [];
+  for (const it of items) {
+    const last = lines[lines.length - 1];
+    if (last && Math.abs(last.y - it.y) <= 4) last.items.push(it);
+    else lines.push({ y: it.y, items: [it] });
+  }
+  return lines.map(line => {
+    line.items.sort((a, b) => a.x - b.x);
+    return line.items.map(i => i.str).join(' ').replace(/\s+/g, ' ').trim();
+  });
+}
+
+async function extractTextFromPdfBytes(uint8, langMode = getPdfLangMode(), pageRangeStr = "") {
+  const pdf = await loadPdfDocumentRobust(uint8);
+  const { start, end } = parsePageRange(pageRangeStr, pdf.numPages);
+  const allCleanLines = [];
+
+  for (let p = start; p <= end; p++) {
+    const page = await pdf.getPage(p);
+    const pageWidth = page.getViewport({ scale: 1 }).width || 600;
+    const content = await page.getTextContent();
+    const items = content.items
+      .filter(it => it.str && it.str.trim().length > 0)
+      .map(it => ({
+        str: it.str,
+        x: it.transform[4],
+        y: it.transform[5],
+        w: it.width || (it.str.length * 4)
+      }));
+
+    const mid = pageWidth * 0.5;
+    const leftItems = items.filter(it => (it.x + it.w) <= mid + 10);
+    const rightItems = items.filter(it => it.x >= mid - 10);
+    const crossingItems = items.filter(it => it.x < mid - 14 && (it.x + it.w) > mid + 14);
+    const isTwoColumn = leftItems.length >= 12 && rightItems.length >= 12 && crossingItems.length <= Math.max(4, items.length * 0.06);
+
+    const rawLines = isTwoColumn
+      ? [...groupPdfItemsIntoLines(leftItems), ...groupPdfItemsIntoLines(rightItems)]
+      : groupPdfItemsIntoLines(items);
+
+    for (let rawLine of rawLines) {
+      rawLine = cleanBilingualLine(rawLine, langMode);
+      if (!rawLine || isHeaderFooterNoise(rawLine)) continue;
+      for (const sl of splitInlineOptions(rawLine)) {
+        const cleaned = cleanBilingualLine(sl, langMode);
+        if (cleaned && !isHeaderFooterNoise(cleaned)) allCleanLines.push(cleaned);
+      }
+    }
+    allCleanLines.push('__PAGE_BREAK__');
+  }
+  return allCleanLines;
+}
+
+function splitInlineOptions(line) {
+  const work = line
+    .replace(/\s+(?=(?:Ans(?:wer)?|Correct\s*Ans(?:wer)?|Sol(?:ution)?|Exp(?:lanation)?)\s*[:\.\-])/gi, '\n')
+    .replace(/([\.\?\!\)])\s+(\d{1,4}(?:[\.\)])?\s+[A-Z])/g, '$1\n$2')
+    .replace(/([\.\?\!\)])\s+(Q(?:ues)?\.?\s*\d+[\.\):\-]?\s+[A-Z])/gi, '$1\n$2');
+
+  const out = [];
+  for (const seg of work.split('\n')) {
+    const s = seg.trim();
+    if (!s) continue;
+    const letterMarkers = s.match(/(?:^|\s)(?:\([A-Da-d]\)|[A-Da-d][\.\)])\s+/g);
+    if (letterMarkers && letterMarkers.length >= 2) {
+      out.push(...s.split(/\s+(?=(?:\([A-Da-d]\)|[A-Da-d][\.\)])\s+)/).map(x => x.trim()).filter(Boolean));
+      continue;
+    }
+    if (!/_{2,}/.test(s)) {
+      const numMarkers = s.match(/(?:^|\s)\([1-4]\)\s+/g) || s.match(/(?:^|\s)[1-4]\)\s+/g);
+      if (numMarkers && numMarkers.length >= 2) {
+        out.push(...s.split(/\s+(?=(?:\([1-4]\)|[1-4]\))\s+)/).map(x => x.trim()).filter(Boolean));
+        continue;
+      }
+    }
+    out.push(s);
+  }
+  return out;
+}
+
+function isHeaderFooterNoise(line) {
+  if (!line) return true;
+  return /JOIN TELEGRAM CHANNEL/i.test(line)
+    || /Join us on Telegram/i.test(line)
+    || /t\.me\/[a-zA-Z0-9_]+/i.test(line)
+    || /englishmadhyam\.in/i.test(line)
+    || /LITHIUM\s+SSC\s+CBT\s+Portal/i.test(line)
+    || /^(?:Page|Pg\.?)\s*\d+(?:\s*(?:of|\/)\s*\d+)?$/i.test(line)
+    || /Red\/blue coloring of words/i.test(line)
+    || /^https?:\/\/\S+$/i.test(line)
+    || /^www\.\S+$/i.test(line)
+    || /^(?:Follow us|Subscribe|Download App|Copyright|All Rights Reserved)\b/i.test(line);
+}
+
+function stripExportedSectionTag(text) {
+  return String(text || '').replace(/^(?:\[[^\]]{2,40}\]\s*)+/g, '').trim();
+}
+
+function isNextQuestionBoundary(ln) {
+  return /^(?:Q(?:ues)?\.?\s*\d*[\.\):\-]\s+|\d{1,4}[\.\)]\s+|\d{1,4}\s+[A-Z])/.test(ln)
+    || /\b(?:RRB\s+NTPC|RRB\s+JE|RRB\s+Group|SSC\s+CGL|SSC\s+CHSL|SSC\s+MTS|SSC\s+CPO|CBT\s*[-–]\s*[I12]|Shift\s*[-–]?\s*\d)\b/i.test(ln);
+}
+
+/* ==================== OFFLINE STRUCTURED + SMART NOTES PARSER ==================== */
+function parseMockFromLines(rawLines, fileName = "Imported PDF Mock") {
+  const lines = rawLines.slice();
+  let pracIdx = lines.findIndex(l => /Practice Exercise/i.test(l) && !/\[Practice Exercise\]/i.test(l));
+  if (pracIdx === -1) pracIdx = lines.findIndex((l, i) => /^(?:Q\.?\s*)?1[\.\)]?\s+/.test(l) && lines.slice(i, i + 25).some(x => /^(?:\([A-Da-d]\)|[A-Da-d][\.\)])\s*/.test(x)));
+  if (pracIdx === -1) pracIdx = 0;
+
+  const ansIdx = lines.findIndex((l, i) => i > pracIdx && /^(?:Answers?|Answer\s*Key)\s*:?$/i.test(l.trim()));
+  const expIdx = lines.findIndex((l, i) => i > pracIdx && /^(?:Explanations?|Solutions?)\s*:?$/i.test(l.trim()));
+  const pracEnd = ansIdx !== -1 ? ansIdx : (expIdx !== -1 ? expIdx : lines.length);
+
+  const passages = [];
+  let detectedTitle = fileName.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim();
+  if (pracIdx > 2) {
+    const preLines = [];
+    for (let i = 0; i < pracIdx; i++) {
+      const l = lines[i]; if (l === '__PAGE_BREAK__') continue;
+      if (/^(Vocabulary|Summary of the Editorial)\b/i.test(l)) break;
+      preLines.push(l.replace(/\[Practice Exercise\]/gi, '').trim());
+    }
+    const cleanedPre = preLines.filter(Boolean);
+    if (cleanedPre.length >= 4) {
+      const possibleTitle = cleanedPre[0].length < 110 ? cleanedPre.shift() : detectedTitle;
+      if (possibleTitle.length > 4 && possibleTitle.length < 110) detectedTitle = possibleTitle;
+      const paraBody = cleanedPre.join(' ').replace(/\s+/g, ' ').trim();
+      if (paraBody.length > 200) passages.push({ id: "p_editorial", title: `Reading Passage — ${possibleTitle}`, isHtml: false, content: formatSentencesIntoParagraphs(paraBody) });
+    }
+  }
+
+  const answerKey = {};
+  if (ansIdx !== -1) {
+    const ansBlob = lines.slice(ansIdx + 1, expIdx !== -1 ? expIdx : lines.length).filter(l => l !== '__PAGE_BREAK__').join(' ');
+    const ansRegex = /\b(\d{1,3})\s*[\.\):\-]\s*\(?([A-Da-d1-4])\)?\b/g; let match;
+    while ((match = ansRegex.exec(ansBlob)) !== null) {
+      const v = match[2].toUpperCase();
+      answerKey[Number(match[1])] = ({ '1':'A','2':'B','3':'C','4':'D' }[v] || v);
+    }
+  }
+
+  const expMap = {};
+  if (expIdx !== -1) {
+    let curExpNum = null, expectedExpNum = 1, buf = [];
+    for (let i = expIdx + 1; i < lines.length; i++) {
+      const l = lines[i]; if (l === '__PAGE_BREAK__') continue;
+      const m = l.match(/^(\d{1,3})\s*[\.\)]\s*([A-Da-d])[\)\.\:]\s*(.*)$/);
+      const mPlain = !m ? l.match(/^(\d{1,3})\s*[\.\)]\s+(.*)$/) : null;
+      const cNum = m ? Number(m[1]) : (mPlain ? Number(mPlain[1]) : null);
+      if (cNum !== null && (cNum === expectedExpNum || (curExpNum === null && cNum >= 1))) {
+        if (curExpNum !== null) expMap[curExpNum] = buf.join('\n').trim();
+        curExpNum = cNum; expectedExpNum = cNum + 1;
+        if (m && !answerKey[curExpNum]) answerKey[curExpNum] = m[2].toUpperCase();
+        buf = [m ? m[3] : mPlain[2]];
+      } else if (curExpNum !== null) buf.push(l);
+    }
+    if (curExpNum !== null) expMap[curExpNum] = buf.join('\n').trim();
+  }
+
+  const pracLines = lines.slice(pracIdx, pracEnd).filter(l => l !== '__PAGE_BREAK__');
+  const allCleanLines = lines.filter(l => l !== '__PAGE_BREAK__');
+
+  let modeLabel = "Structured MCQs";
+  let questions = extractQuestionsPass(pracLines, passages, answerKey, expMap, true);
+  if (questions.length < 3) {
+    const flexQs = extractQuestionsPass(pracLines, passages, answerKey, expMap, false);
+    if (flexQs.length > questions.length) {
+      questions = flexQs;
+      modeLabel = "Flexible Numbered MCQs";
+    }
+  }
+
+  const anchorQs = extractMcqsByOptionAnchors(allCleanLines, answerKey, expMap);
+  if (anchorQs.length > questions.length) {
+    questions = anchorQs;
+    modeLabel = "PYQ / Unstructured MCQ Extraction";
+  }
+
+  questions = deduplicateAndScoreQuestions(questions);
+  const verifiedAnswers = questions.filter(q => q._hasVerifiedAnswer).length;
+  const explanationsMatched = questions.filter(q => q.explanation && !/^No explanation/i.test(q.explanation)).length;
+
+  return {
+    id: `mock_pdf_${Date.now()}`,
+    isBuiltIn: false,
+    title: detectedTitle,
+    category: "PDF Auto-Converted",
+    durationMinutes: Math.max(5, Math.round(questions.length * 0.6)) || 15,
+    posMarks: 2,
+    negMarks: 0.5,
+    passages,
+    questions,
+    _meta: { modeLabel, verifiedAnswers, explanationsMatched, usedAi: false }
+  };
+}
+
+function parseOfflineSmartMock(cleanLines, fileName = "Notes Mock", targetCount = 25) {
+  const title = fileName.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim() || "Offline Smart Mock";
+  const pairs = [];
+
+  // 1. Try Q&A / One-liner patterns: "Q1. ... Ans: ..." or "1. Fact — Answer" or "Word : Meaning"
+  for (let i = 0; i < cleanLines.length; i++) {
+    const ln = cleanLines[i];
+    const qaInline = ln.match(/^(?:\d+[\.\)]\s*)?(.{12,180}\?)\s*(?:Ans(?:wer)?|[-–—:])\s*(.{2,80})$/i);
+    if (qaInline) {
+      pairs.push({ q: qaInline[1].trim(), a: qaInline[2].trim(), exp: ln });
+      continue;
+    }
+    const qLine = ln.match(/^(?:Q(?:ues)?\.?\s*\d*[\.\):\-]\s*|(?:\d{1,3})[\.\)]\s+)(.{12,200}\?)$/i);
+    if (qLine && i + 1 < cleanLines.length) {
+      const nxt = cleanLines[i + 1].match(/^(?:Ans(?:wer)?|Key)\s*[:\.\-]\s*(.{2,90})$/i);
+      if (nxt) {
+        pairs.push({ q: qLine[1].trim(), a: nxt[1].trim(), exp: `${qLine[1].trim()} -> ${nxt[1].trim()}` });
+        i++;
+        continue;
+      }
+    }
+    const dashFact = ln.match(/^(?:\d+[\.\)]\s*)?([A-Za-z0-9 ,()'’-]{4,80})\s+(?:—|–|->|:)\s+([A-Za-z0-9 ,()'’-]{3,70})$/);
+    if (dashFact && !/^(page|note|chapter|unit|figure|table)/i.test(dashFact[1])) {
+      pairs.push({ q: `Which of the following correctly matches "${dashFact[1].trim()}"?`, a: dashFact[2].trim(), exp: ln });
+    }
+  }
+
+  let modeLabel = "Offline Q&A / One-Liner Quiz";
+
+  // 2. If few Q&A pairs, synthesize Cloze / Fact MCQs from high-signal sentences
+  if (pairs.length < 4) {
+    modeLabel = "Offline Smart Notes Quiz";
+    const blob = cleanLines.join(' ').replace(/\s+/g, ' ');
+    const sentences = blob.match(/[^.!?]{25,220}[.!?]/g) || [];
+    for (const s of sentences) {
+      const cleanS = s.trim();
+      if (/^(?:see |note:|figure|table|copyright|http)/i.test(cleanS)) continue;
+      // Extract a key date/number/entity
+      const numMatch = cleanS.match(/\b((?:1[0-9]{3}|20[0-2][0-9])|\d+(?:\.\d+)?%|\d+\s*(?:years?|articles?|schedules?|days?|km|m|kg))\b/i);
+      const defMatch = cleanS.match(/\b(?:is called|known as|written by|founded by|invented by|located in|capital of\s+[A-Z][a-z]+ is)\s+([A-Z][A-Za-z0-9 -]{2,32})/i);
+      const target = defMatch ? defMatch[1].trim() : (numMatch ? numMatch[1].trim() : null);
+      if (target && cleanS.includes(target)) {
+        const masked = cleanS.replace(target, "________");
+        pairs.push({ q: `Fill in the blank based on the study material:\n${masked}`, a: target, exp: cleanS });
+      }
+    }
+  }
+
+  if (pairs.length < 4) return null;
+
+  const limit = targetCount > 0 ? Math.min(targetCount, pairs.length) : Math.min(40, pairs.length);
+  const poolAnswers = Array.from(new Set(pairs.map(p => p.a)));
+  const questions = [];
+
+  for (let i = 0; i < limit; i++) {
+    const item = pairs[i];
+    let distractors = poolAnswers.filter(a => a.toLowerCase() !== item.a.toLowerCase());
+    // Shuffle distractors
+    for (let j = distractors.length - 1; j > 0; j--) {
+      const k = Math.floor(Math.random() * (j + 1));
+      [distractors[j], distractors[k]] = [distractors[k], distractors[j]];
+    }
+    distractors = distractors.slice(0, 3);
+    while (distractors.length < 3) {
+      if (/^\d+$/.test(item.a)) {
+        const n = parseInt(item.a, 10) + (distractors.length + 1) * (Math.random() > 0.5 ? 2 : -1);
+        distractors.push(String(Math.max(1, n)));
+      } else {
+        distractors.push(`None of the above (${distractors.length + 1})`);
+      }
+    }
+
+    const keys = ['A', 'B', 'C', 'D'];
+    const correctIdx = Math.floor(Math.random() * 4);
+    const opts = {};
+    let dIdx = 0;
+    keys.forEach((k, idx) => {
+      opts[k] = idx === correctIdx ? item.a : distractors[dIdx++];
+    });
+
+    questions.push({
+      section: inferQuestionSection(item.q),
+      text: item.q,
+      options: opts,
+      answer: keys[correctIdx],
+      explanation: item.exp,
+      _hasVerifiedAnswer: true,
+      _qualityScore: 8,
+      _origOrder: i
+    });
+  }
+
+  return {
+    id: `mock_smart_${Date.now()}`,
+    isBuiltIn: false,
+    title,
+    category: "Offline Smart Mock",
+    durationMinutes: Math.max(5, Math.round(questions.length * 0.6)) || 15,
+    posMarks: 2,
+    negMarks: 0.5,
+    passages: [],
+    questions,
+    _meta: {
+      modeLabel,
+      verifiedAnswers: questions.length,
+      explanationsMatched: questions.length,
+      usedAi: false
+    }
+  };
+}
+
+function extractQuestionsPass(pracLines, passages, answerKey, expMap, strictSequential) {
+  const questions = [];
+  let expectedQ = 1, state = 'SEEK_Q', curQ = null, curOptKey = null, betweenBuffer = [], activeMidPassageId = null;
+
+  function finalizeCurrentQuestion() {
+    if (!curQ) return;
+    curQ.text = stripExportedSectionTag(curQ.stemLines.join('\n').trim());
+    ['A','B','C','D'].forEach(k => curQ.options[k] = (curQ.options[k] || '').trim());
+    const num = curQ.num;
+    const matchedAns = answerKey[num] || curQ.inlineAnswer || null;
+    curQ.answer = matchedAns || 'A';
+    curQ._hasVerifiedAnswer = !!matchedAns;
+    curQ.explanation = curQ.inlineExp || expMap[num] || 'No explanation found in PDF.';
+    curQ.section = inferQuestionSection(curQ.text);
+    if (curQ.linkedPassageId) { curQ.passageId = curQ.linkedPassageId; const bm = curQ.text.match(/\((\d+)\)/); if (bm) curQ.blankNum = Number(bm[1]); }
+    else if (passages.some(p => p.id === 'p_editorial') && (num <= 5 || /\b(passage|paragraph|author|tone)\b/i.test(curQ.text))) curQ.passageId = 'p_editorial';
+    delete curQ.stemLines; delete curQ.linkedPassageId; delete curQ.num; delete curQ.inlineAnswer; delete curQ.inlineExp;
+    const all4 = ['A','B','C','D'].every(k => curQ.options[k].length > 0 && curQ.options[k].length <= 240);
+    if (curQ.text.length >= 8 && all4) questions.push(curQ);
+    curQ = null; curOptKey = null;
+  }
+
+  for (let i = 0; i < pracLines.length; i++) {
+    const line = pracLines[i];
+    if (/^Practice Exercise/i.test(line) && expectedQ === 1 && state === 'SEEK_Q') continue;
+
+    const qm = line.match(/^(?:Q(?:ues)?\.?\s*[-:]?\s*)?(\d{1,4})\s*[\.\)]\s*(.*)$/i)
+      || line.match(/^(\d{1,4})\s+([A-Z].{8,})$/);
+    const qNum = qm ? Number(qm[1]) : null;
+    const numberMatches = strictSequential ? (qNum === expectedQ) : (qNum !== null && qNum >= 1 && qNum <= 500);
+    const isNextQ = qm && numberMatches && (state === 'SEEK_Q' || (state === 'IN_OPT' && curOptKey === 'D'));
+
+    if (isNextQ) {
+      if (curQ) finalizeCurrentQuestion();
+      const bt = betweenBuffer.join(' ').replace(/\s+/g, ' ').trim();
+      if (bt.length > 140) {
+        const pId = `p_mid_${qNum}`;
+        const cm = bt.replace(/^Directions?:.*?(?:context of the passage\.|passage\.)\s*/i, '').trim() || bt;
+        const wb = cm.replace(/\((\d+)\)\s*_{2,}/g, (_, n) => `{{B${n}:(${n}) ___}}`).replace(/\((\d+)\)\s+([a-zA-Z]+)/g, (_, n, w) => `{{B${n}:(${n}) ${w}}}`);
+        if (!passages.some(p => p.id === pId)) passages.push({ id: pId, title: `Passage (from Q${qNum} onwards)`, isHtml: false, content: formatSentencesIntoParagraphs(wb) });
+        activeMidPassageId = pId;
+      }
+      betweenBuffer = [];
+      curQ = { num: qNum, stemLines: [stripExportedSectionTag(qm[2].replace(/\[Editorial page\]/gi, '').trim())], options: { A: '', B: '', C: '', D: '' }, linkedPassageId: activeMidPassageId };
+      expectedQ = qNum + 1; state = 'IN_STEM'; curOptKey = null; continue;
+    }
+
+    if (state === 'IN_STEM' || state === 'IN_OPT') {
+      const om = line.match(/^([A-Da-d])[\.\)]\s*(.+)$/) || line.match(/^\(([A-Da-d])\)\s*(.+)$/);
+      if (om) {
+        const key = om[1].toUpperCase();
+        if ((state === 'IN_STEM' && key === 'A') || (state === 'IN_OPT' && ((key === 'B' && curOptKey === 'A') || (key === 'C' && curOptKey === 'B') || (key === 'D' && curOptKey === 'C')))) {
+          state = 'IN_OPT'; curOptKey = key; curQ.options[key] = om[2].trim(); continue;
+        }
+      }
+      const inlineAns = line.match(/^(?:Ans(?:wer)?|Correct(?:\s*Ans(?:wer)?)?|Key)\s*[:\.\-]\s*\(?([A-Da-d1-4])\)?(?:\s+(.*))?$/i);
+      if (inlineAns && curQ) {
+        const v = inlineAns[1].toUpperCase();
+        curQ.inlineAnswer = ({ '1':'A','2':'B','3':'C','4':'D' }[v] || v);
+        if (inlineAns[2]) curQ.inlineExp = inlineAns[2].trim();
+        continue;
+      }
+      const inlineSol = line.match(/^(?:Sol(?:ution)?|Exp(?:lanation)?|Hint)\s*[:\.\-]\s*(.+)$/i);
+      if (inlineSol && curQ && state === 'IN_OPT' && curOptKey === 'D') {
+        curQ.inlineExp = (curQ.inlineExp ? curQ.inlineExp + ' ' : '') + inlineSol[1].trim();
+        continue;
+      }
+    }
+
+    if (state === 'IN_OPT' && curOptKey === 'D' && (/^Directions?:/i.test(line) || /\?$/.test(line) || isNextQuestionBoundary(line) || line.length > 95)) {
+      finalizeCurrentQuestion(); state = 'SEEK_Q'; betweenBuffer.push(line); continue;
+    }
+    if (state === 'IN_STEM') curQ.stemLines.push(stripExportedSectionTag(line));
+    else if (state === 'IN_OPT' && curOptKey) curQ.options[curOptKey] += (curQ.options[curOptKey] ? ' ' : '') + line;
+    else betweenBuffer.push(line);
+  }
+  if (curQ) finalizeCurrentQuestion();
+  return questions;
+}
+
+function matchOptionMarker(line) {
+  let m = line.match(/^\(?([A-Da-d])\)?[\.\):]\s*(.+)$/);
+  if (m && m[2].trim()) return { kind: 'alpha', key: m[1].toUpperCase(), text: m[2].trim() };
+  m = line.match(/^\(([1-4])\)\s*(.+)$/) || line.match(/^([1-4])\)\s*(.+)$/);
+  if (m && m[2].trim() && !/_{2,}/.test(line) && m[2].length <= 150 && !/\?$/.test(m[2].trim())) {
+    return { kind: 'num', key: ({ '1':'A','2':'B','3':'C','4':'D' }[m[1]]), text: m[2].trim() };
+  }
+  return null;
+}
+
+function extractMcqsByOptionAnchors(lines, answerKey, expMap) {
+  const questions = [];
+  let i = 0;
+  while (i < lines.length) {
+    const firstOpt = matchOptionMarker(lines[i]);
+    if (!firstOpt || firstOpt.key !== 'A') { i++; continue; }
+
+    const kind = firstOpt.kind, opts = { A: firstOpt.text, B: '', C: '', D: '' }, expectedOrder = ['B', 'C', 'D'];
+    let ordIdx = 0, curKey = 'A', j = i + 1, validBlock = true;
+
+    while (j < lines.length && j <= i + 16) {
+      const ln = lines[j];
+      if (/^(?:Ans(?:wer)?|Sol(?:ution)?|Exp(?:lanation)?|Hint|Key)\s*[:\.\-]/i.test(ln)) break;
+      const om = matchOptionMarker(ln);
+      if (om && om.kind === kind && ordIdx < 3 && om.key === expectedOrder[ordIdx]) {
+        curKey = om.key; opts[curKey] = om.text; ordIdx++; j++; continue;
+      }
+      if (om && om.key === 'A') { validBlock = false; break; }
+      if (curKey === 'D' && (isNextQuestionBoundary(ln) || /\?/.test(ln) || (/[\.\)]$/.test(opts.D) && /^[A-Z0-9]/.test(ln)))) break;
+      if (ln.length < 110 && !/\?/.test(ln)) { opts[curKey] += (opts[curKey] ? ' ' : '') + ln; j++; }
+      else break;
+    }
+
+    const optVals = ['A','B','C','D'].map(k => opts[k].trim());
+    if (!validBlock || ordIdx < 3 || optVals.some(v => !v || v.length > 220) || new Set(optVals.map(v => v.toLowerCase())).size < 4) {
+      i++; continue;
+    }
+
+    const stemParts = [];
+    let detectedNum = null;
+    for (let back = i - 1; back >= Math.max(0, i - 5); back--) {
+      const prev = stripExportedSectionTag(lines[back]);
+      if (!prev || matchOptionMarker(prev)) break;
+      if (/^(?:Ans(?:wer)?|Correct|Sol(?:ution)?|Exp(?:lanation)?|Hint|Directions?|Chapter|Unit|Page)\b/i.test(prev)) break;
+      if (prev.length > 280 && stemParts.length > 0) break;
+
+      const numMatch = prev.match(/^(?:Q(?:ues)?\.?\s*[-:]?\s*)?(\d{1,4})\s*[\.\):\-]?\s+([A-Z“"'(].*)$/i);
+      const unnumQMatch = !numMatch ? prev.match(/^(?:Q(?:ues)?\.?\s*[:\.\-]?)\s+(.+)$/i) : null;
+      if (numMatch) { detectedNum = Number(numMatch[1]); stemParts.unshift(stripExportedSectionTag(numMatch[2])); break; }
+      else if (unnumQMatch) { stemParts.unshift(stripExportedSectionTag(unnumQMatch[1])); break; }
+      else { stemParts.unshift(prev); if (/[?:]$/.test(prev) && prev.length > 18) break; }
+    }
+
+    const stem = stripExportedSectionTag(stemParts.join(' ').replace(/\s+/g, ' ').trim());
+    const looksLikeQuestion = /\?|____|=|\b(?:select|identify|choose|find|what|which|who|whom|whose|when|where|why|how|calculate|simplify|solve|rearrange|antonym|synonym|opposite|idiom|error|passive|indirect|substitute|fill|odd\s+one)\b/i.test(stem) || detectedNum !== null;
+    if (stem.length < 8 || !looksLikeQuestion) { i = j; continue; }
+
+    let inlineAns = null, expParts = [], k = j;
+    while (k < lines.length && k < j + 5) {
+      const after = lines[k];
+      if (matchOptionMarker(after) || isNextQuestionBoundary(after)) break;
+      const am = after.match(/^(?:Ans(?:wer)?|Correct(?:\s*Ans(?:wer)?)?|Key)\s*[:\.\-]\s*\(?([A-Da-d1-4])\)?(?:\s*[-:\.\)]\s*(.*))?$/i);
+      if (am) {
+        const v = am[1].toUpperCase();
+        inlineAns = ({ '1':'A','2':'B','3':'C','4':'D' }[v] || v);
+        if (am[2]) expParts.push(am[2].trim());
+        k++; continue;
+      }
+      const sm = after.match(/^(?:Sol(?:ution)?|Exp(?:lanation)?|Hint)\s*[:\.\-]\s*(.+)$/i);
+      if (sm) { expParts.push(sm[1].trim()); k++; continue; }
+      break;
+    }
+
+    const matchedAns = inlineAns || (detectedNum ? answerKey[detectedNum] : null);
+    const explanation = expParts.join(' ').trim() || (detectedNum && expMap[detectedNum]) || 'No explanation found in PDF.';
+    questions.push({ section: inferQuestionSection(stem), text: stem, options: opts, answer: matchedAns || 'A', _hasVerifiedAnswer: !!matchedAns, explanation });
+    i = k;
+  }
+  return questions;
+}
+
+function scoreQuestionQuality(q) {
+  let score = 0;
+  if (q._hasVerifiedAnswer) score += 4;
+  if (q.explanation && !/^No explanation/i.test(q.explanation)) score += 2;
+  const t = q.text || '';
+  if (t.length >= 12 && t.length <= 500) score += 2;
+  if (/[?:]$|____|=|\b(?:select|identify|choose|find|what|which|who|how|when|where|rearrange|error|synonym|antonym|opposite|associated|fill)\b/i.test(t)) score += 2;
+  const optVals = ['A','B','C','D'].map(k => (q.options?.[k] || '').trim().toLowerCase());
+  if (optVals.every(Boolean) && new Set(optVals).size === 4) score += 3;
+  if (/->|https?:\/\/|telegram|t\.me\//i.test(t + ' ' + optVals.join(' '))) score -= 10;
+  return score;
+}
+
+function deduplicateAndScoreQuestions(qs) {
+  const seen = new Set(), cleaned = [];
+  qs.forEach((q, idx) => {
+    const norm = (q.text || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (norm.length < 8 || seen.has(norm)) return;
+    const score = scoreQuestionQuality(q);
+    if (score < 4) return;
+    seen.add(norm);
+    q._qualityScore = score;
+    q._origOrder = idx;
+    cleaned.push(q);
+  });
+  return cleaned;
+}
+
+function formatSentencesIntoParagraphs(text) {
+  const s = text.match(/[^.!?]+[.!?]+(?:\s+|$)/g) || [text], p = [];
+  for (let i = 0; i < s.length; i += 4) p.push(s.slice(i, i + 4).join('').trim());
+  return p.join('\n\n');
+}
+
+function inferQuestionSection(t) {
+  if (/SYNONYM/i.test(t)) return "Vocabulary (Synonym)"; if (/ANTONYM/i.test(t)) return "Vocabulary (Antonym)";
+  if (/idiom/i.test(t)) return "Idioms & Phrases"; if (/one-word substitute/i.test(t)) return "One-Word Substitution";
+  if (/misspelt|correctly spelt/i.test(t)) return "Spelling"; if (/passive voice|active voice/i.test(t)) return "Active / Passive Voice";
+  if (/direct speech|indirect speech/i.test(t)) return "Direct / Indirect Speech"; if (/Rearrange/i.test(t)) return "Para-jumble";
+  if (/contains an error/i.test(t)) return "Error Spotting"; if (/substitute the underlined/i.test(t)) return "Sentence Improvement";
+  if (/fill in the blank/i.test(t)) return "Fill in the Blank"; if (/blank \(\d+\)|most nearly means/i.test(t)) return "Cloze Test";
+  if (/paragraph|passage|tone/i.test(t)) return "Reading Comprehension";
+  if (/\b(ratio|percent|triangle|circle|sin|cos|tan|average|profit|speed|equation|lcm|hcf)\b/i.test(t)) return "Quantitative Aptitude";
+  if (/\b(constitution|article|river|battle|dynasty|vitamin|planet|capital|ministry|amendment|dance|award|ratna|aurora|moon|space)\b/i.test(t)) return "General Awareness";
+  return "General Practice";
+}
+
+/* ==================== UNIFIED PDF & AI PROCESSING PIPELINE ==================== */
+async function handlePdfDrop(e) { e.preventDefault(); e.currentTarget.classList.remove('dragover'); const f = e.dataTransfer.files?.[0]; if (f) await processPdfFile(f); }
+async function handlePdfFileSelect(e) {
+  const f = e.target.files?.[0];
+  if (!f) return;
+  await processPdfFile(f);
+  setTimeout(() => { try { e.target.value = ''; } catch {} }, 100);
+}
+
+async function reprocessLastPdfWithAi() {
+  if (!lastUploadedPdf) return alert("Please upload a PDF file first.");
+  await runPdfPipeline(lastUploadedPdf.bytes, lastUploadedPdf.name);
+}
+
+async function processPdfFile(file) {
+  const st = document.getElementById('builderPdfStatus');
+  const pr = document.getElementById('builderPdfPreview');
+  pr.classList.add('hidden');
+  st.style.color = 'var(--edu-navy)';
+  st.textContent = `Reading "${file.name}"...`;
+  setAiProgress(true, 15);
+  try {
+    const bytes = await readFileAsUint8Array(file);
+    lastUploadedPdf = { bytes, name: file.name, size: file.size || bytes.length };
+    document.getElementById('builderPdfReanalyzeBtn')?.classList.remove('hidden');
+    await runPdfPipeline(bytes, file.name);
+  } catch (err) {
+    setAiProgress(false);
+    st.style.color = 'var(--red)';
+    st.textContent = "Error: " + err.message;
+  }
+}
+
+async function runPdfPipeline(bytes, fileName) {
+  const st = document.getElementById('builderPdfStatus');
+  const pr = document.getElementById('builderPdfPreview');
+  const langMode = getPdfLangMode();
+  const mode = document.getElementById('pdfAiMode')?.value || 'auto';
+  const targetCount = Math.max(0, parseInt(document.getElementById('pdfAiTargetCount')?.value, 10) || 0);
+  const pageRangeStr = document.getElementById('pdfPageRange')?.value.trim() || '';
+  const focusPrompt = document.getElementById('pdfAiFocus')?.value.trim() || '';
+  const apiKey = getGeminiApiKey();
+
+  pr.classList.add('hidden');
+  setAiProgress(true, 25);
+
+  let lines = [], cleanLines = [], pdfDoc = null, totalPages = 0;
+  try {
+    pdfDoc = await loadPdfDocumentRobust(bytes);
+    totalPages = pdfDoc.numPages;
+    lines = await extractTextFromPdfBytes(bytes, langMode, pageRangeStr);
+    cleanLines = lines.filter(l => l !== '__PAGE_BREAK__');
+    lastExtractedCleanText = cleanLines.join('\n');
+    lastExtractedFileTitle = fileName.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim() || "Mock Test";
+    document.getElementById('rawPdfTextArea').value = lastExtractedCleanText;
+    document.getElementById('rawPdfTitle').value = lastExtractedFileTitle;
+  } catch (err) {
+    setAiProgress(false);
+    st.style.color = 'var(--red)';
+    st.textContent = "PDF Read Error: " + err.message;
+    return;
+  }
+
+  // 1. If Gemini API Key is configured and online, run Gemini AI Pipeline
+  if (apiKey && navigator.onLine !== false) {
+    try {
+      const { start, end, isSubset } = parsePageRange(pageRangeStr, totalPages);
+      const pageRangeLabel = isSubset ? `Pages ${start}-${end} of ${totalPages}` : `${totalPages} pages`;
+      const promptText = buildGeminiExtractionPrompt({
+        fileName: lastExtractedFileTitle,
+        mode,
+        targetCount,
+        langMode,
+        focusPrompt,
+        pageRangeText: pageRangeLabel
+      });
+
+      const parts = [{ text: promptText }];
+      const isSmallEnoughPdf = bytes.length <= 14 * 1024 * 1024;
+
+      if (isSmallEnoughPdf && !isSubset) {
+        st.style.color = 'var(--edu-navy)';
+        st.textContent = `Sending PDF directly to Gemini AI (${pageRangeLabel})...`;
+        setAiProgress(true, 55);
+        parts.push({ inline_data: { mime_type: "application/pdf", data: uint8ToBase64(bytes) } });
+      } else if (cleanLines.join(' ').length >= 250) {
+        st.style.color = 'var(--edu-navy)';
+        st.textContent = `Gemini AI is analyzing ${pageRangeLabel} text...`;
+        setAiProgress(true, 55);
+        parts.push({ text: `\n\nDOCUMENT CONTENT (${pageRangeLabel}):\n${lastExtractedCleanText.slice(0, 95000)}` });
+      } else {
+        st.style.color = 'var(--edu-navy)';
+        st.textContent = `Scanned PDF detected — rendering ${pageRangeLabel} for Gemini Vision...`;
+        setAiProgress(true, 50);
+        const imgParts = await renderPdfPagesAsJpegParts(pdfDoc, start, end, 10);
+        if (!imgParts.length) throw new Error("Could not render PDF pages.");
+        parts.push(...imgParts);
+      }
+
+      setAiProgress(true, 75);
+      const { json, model } = await callGeminiWithFallback(apiKey, parts);
+      setAiProgress(true, 95);
+
+      const aiMock = normalizeGeminiMockObject(json, lastExtractedFileTitle, model);
+      setAiProgress(false);
+
+      if (!aiMock.questions.length) {
+        throw new Error("Gemini did not return any valid 4-option questions for this selection.");
+      }
+
+      lastParsedPdfMock = aiMock;
+      renderPdfPreview(aiMock, st, pr);
+      return;
+    } catch (aiErr) {
+      setAiProgress(false);
+      st.style.color = '#b45309';
+      st.textContent = `Gemini AI note: ${aiErr.message} — Falling back to Offline Smart Parser...`;
+    }
+  }
+
+  // 2. Offline Fallback Pipeline (Structured MCQs -> Smart Notes/Q&A Parser -> Copy-Paste)
+  setAiProgress(true, 70);
+  if (!cleanLines.length) {
+    setAiProgress(false);
+    st.style.color = 'var(--red)';
+    st.textContent = "Scanned image PDF detected! Add a free Gemini API Key above so LITHIUM can read scanned images directly.";
+    toggleGeminiSettings(true);
+    return;
+  }
+
+  let parsed = null;
+  if (mode !== 'generate') {
+    parsed = parseMockFromLines(lines, fileName);
+  }
+  if (!parsed || parsed.questions.length < 2) {
+    const smart = parseOfflineSmartMock(cleanLines, fileName, targetCount || 25);
+    if (smart && smart.questions.length >= 2) parsed = smart;
+  }
+
+  setAiProgress(false);
+  if (!parsed || !parsed.questions.length) {
+    renderCopyPasteFallbackCard(cleanLines.length, st, pr);
+    return;
+  }
+
+  lastParsedPdfMock = parsed;
+  renderPdfPreview(parsed, st, pr);
+}
+
+async function processRawTextWithAi() {
+  const raw = document.getElementById('rawPdfTextArea').value.trim();
+  const ct = document.getElementById('rawPdfTitle').value.trim() || "Pasted Text Mock";
+  if (!raw) return alert("Paste PDF / notes text first.");
+
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) {
+    if (confirm("No Gemini API Key saved yet. Open API Key setup? (Cancel runs Offline Smart Extract instead.)")) {
+      toggleGeminiSettings(true);
+      document.getElementById('geminiApiKeyInput')?.focus();
+      return;
+    }
+    convertRawTextToMock();
+    return;
+  }
+
+  const st = document.getElementById('builderPdfStatus');
+  const pr = document.getElementById('builderPdfPreview');
+  const mode = document.getElementById('pdfAiMode')?.value || 'auto';
+  const langMode = getPdfLangMode();
+  const targetCount = Math.max(0, parseInt(document.getElementById('pdfAiTargetCount')?.value, 10) || 0);
+  const focusPrompt = document.getElementById('pdfAiFocus')?.value.trim() || '';
+
+  lastExtractedCleanText = raw;
+  lastExtractedFileTitle = ct;
+  pr.classList.add('hidden');
+  st.style.color = 'var(--edu-navy)';
+  st.textContent = "Gemini AI is analyzing your pasted text...";
+  setAiProgress(true, 55);
+
+  try {
+    const prompt = buildGeminiExtractionPrompt({
+      fileName: ct,
+      mode,
+      targetCount,
+      langMode,
+      focusPrompt,
+      pageRangeText: "Pasted Text"
+    });
+    const { json, model } = await callGeminiWithFallback(apiKey, [
+      { text: prompt + `\n\nSTUDY MATERIAL / TEXT:\n${raw.slice(0, 95000)}` }
+    ]);
+    setAiProgress(false);
+    const aiMock = normalizeGeminiMockObject(json, ct, model);
+    if (!aiMock.questions.length) throw new Error("No valid questions returned.");
+    lastParsedPdfMock = aiMock;
+    renderPdfPreview(aiMock, st, pr);
+  } catch (err) {
+    setAiProgress(false);
+    st.style.color = 'var(--red)';
+    st.textContent = "Gemini Error: " + err.message;
+  }
+}
+
+function convertRawTextToMock() {
+  const raw = document.getElementById('rawPdfTextArea').value, ct = document.getElementById('rawPdfTitle').value.trim();
+  if (!raw.trim()) return alert("Paste PDF / notes text first.");
+  const langMode = getPdfLangMode();
+  const mode = document.getElementById('pdfAiMode')?.value || 'auto';
+  const targetCount = Math.max(0, parseInt(document.getElementById('pdfAiTargetCount')?.value, 10) || 25);
+
+  const rawLines = raw.split(/\r?\n/)
+    .map(l => cleanBilingualLine(l, langMode))
+    .flatMap(l => l ? splitInlineOptions(l) : [])
+    .filter(l => l && !isHeaderFooterNoise(l));
+  lastExtractedCleanText = rawLines.join('\n');
+  lastExtractedFileTitle = ct || "Pasted Text Mock";
+
+  let parsed = mode !== 'generate' ? parseMockFromLines(rawLines, lastExtractedFileTitle) : null;
+  if (!parsed || parsed.questions.length < 2) {
+    const smart = parseOfflineSmartMock(rawLines, lastExtractedFileTitle, targetCount);
+    if (smart) parsed = smart;
+  }
+  if (parsed && ct) parsed.title = ct;
+
+  const st = document.getElementById('builderPdfStatus'), pr = document.getElementById('builderPdfPreview');
+  if (!parsed || !parsed.questions.length) {
+    renderCopyPasteFallbackCard(rawLines.length, st, pr);
+    return;
+  }
+  lastParsedPdfMock = parsed; renderPdfPreview(parsed, st, pr);
+}
+
+/* ==================== COPY & PASTE FALLBACK WORKFLOW ==================== */
+async function copyTextToClipboardSafe(text, btn, successLabel) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.left = '-9999px';
+    document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+  }
+  if (btn) {
+    const old = btn.innerHTML;
+    btn.innerHTML = successLabel || '&#10004; Copied!';
+    setTimeout(() => { btn.innerHTML = old; }, 2000);
+  }
+}
+
+function buildAiMockPromptText(qCount = 25) {
+  const sourceClip = lastExtractedCleanText.slice(0, 18000);
+  return `Create ${qCount} high-quality SSC CGL/CHSL level English-only MCQ questions based strictly on the study material below. Do NOT mix Hindi, broken lines, or nonsense labels. Return ONLY valid JSON matching this exact format:
+
+{
+  "title": "${lastExtractedFileTitle}",
+  "category": "SSC General Awareness",
+  "durationMinutes": ${Math.max(10, Math.round(qCount * 0.6))},
+  "posMarks": 2,
+  "negMarks": 0.5,
+  "questions": [
+    {
+      "section": "Topic Name",
+      "text": "Clear, complete SSC exam question?",
+      "options": { "A": "Opt 1", "B": "Opt 2", "C": "Opt 3", "D": "Opt 4" },
+      "answer": "A",
+      "explanation": "Short clear explanation."
+    }
+  ]
+}
+
+STUDY MATERIAL:
+${sourceClip}`;
+}
+
+function copyAiPromptFromPdf(btn) {
+  if (!lastExtractedCleanText) return alert("Upload or paste PDF text first.");
+  const qTarget = Math.min(100, Math.max(5, parseInt(document.getElementById('cpQCountInput')?.value, 10) || 25));
+  copyTextToClipboardSafe(buildAiMockPromptText(qTarget), btn, '&#10004; Copied Prompt + Text!');
+}
+
+function copyCleanPdfTextOnly(btn) {
+  if (!lastExtractedCleanText) return alert("Upload or paste PDF text first.");
+  copyTextToClipboardSafe(lastExtractedCleanText, btn, '&#10004; Text Copied!');
+}
+
+async function pasteJsonFromClipboardToBox() {
+  const box = document.getElementById('quickPasteJsonArea');
+  if (!box) return;
+  try {
+    const txt = await navigator.clipboard.readText();
+    if (txt) { box.value = txt; return; }
+  } catch {}
+  box.focus();
+  alert("Long-press inside the JSON text box below and tap Paste.");
+}
+
+function importQuickPastedJson(andAttend = false) {
+  const box = document.getElementById('quickPasteJsonArea');
+  let raw = (box?.value || '').trim();
+  if (!raw) return alert("Paste the JSON mock first.");
+
+  try {
+    const parsed = safeParseGeminiJson(raw);
+    if (!Array.isArray(parsed.questions) || !parsed.questions.length) {
+      return alert("JSON must contain a 'questions' array with at least 1 question.");
+    }
+    const newMock = {
+      id: `mock_${Date.now()}`,
+      isBuiltIn: false,
+      title: String(parsed.title || lastExtractedFileTitle || 'AI Generated Mock'),
+      category: String(parsed.category || 'SSC Practice'),
+      durationMinutes: Number(parsed.durationMinutes) || Math.max(5, Math.round(parsed.questions.length * 0.6)),
+      posMarks: Number(parsed.posMarks) || 2,
+      negMarks: parsed.negMarks !== undefined ? Number(parsed.negMarks) : 0.5,
+      passages: Array.isArray(parsed.passages) ? parsed.passages : [],
+      questions: parsed.questions.map(q => ({
+        section: q.section || 'General Practice',
+        passageId: q.passageId || '',
+        blankNum: q.blankNum || null,
+        text: String(q.text || ''),
+        options: {
+          A: String(q.options?.A || q.optA || ''),
+          B: String(q.options?.B || q.optB || ''),
+          C: String(q.options?.C || q.optC || ''),
+          D: String(q.options?.D || q.optD || '')
+        },
+        answer: ['A', 'B', 'C', 'D'].includes(String(q.answer).toUpperCase()) ? String(q.answer).toUpperCase() : 'A',
+        explanation: String(q.explanation || 'No explanation provided.')
+      }))
+    };
+    mocks.unshift(newMock);
+    saveMocks();
+    if (andAttend) prepareExam(newMock.id);
+    else { alert(`"${newMock.title}" (${newMock.questions.length} Qs) imported!`); switchView('library'); }
+  } catch (err) {
+    alert("Invalid JSON: " + err.message);
+  }
+}
+
+function renderCopyPasteFallbackCard(lineCount, st, pr) {
+  st.style.color = '#b45309';
+  st.textContent = `Read ${lineCount} clean lines — no explicit MCQs found offline. Add a Gemini API Key above OR use Copy & Paste below!`;
+  pr.classList.remove('hidden');
+  pr.innerHTML = `
+    <div style="margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+      <div>
+        <strong style="color:var(--edu-navy); font-size:1rem;">&#128203; Copy &amp; Paste or Connect Gemini AI</strong>
+        <p style="font-size:0.83rem; color:#334155; margin-top:4px;">
+          Add a free <strong>Gemini API Key</strong> for 1-click AI extraction, or copy the prompt below into any AI chat and paste the JSON reply here.
+        </p>
+      </div>
+      <button type="button" class="btn btn-amber btn-sm" onclick="toggleGeminiSettings(true); window.scrollTo({top:0,behavior:'smooth'});">&#10024; Add Gemini Key</button>
+    </div>
+
+    <div class="builder-grid" style="margin-bottom:8px;">
+      <div class="field">
+        <label>No. of Questions to Ask AI For</label>
+        <input id="cpQCountInput" type="number" min="5" max="100" class="input" value="25" />
+      </div>
+    </div>
+
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+      <button type="button" class="btn btn-primary" onclick="copyAiPromptFromPdf(this)">&#128203; Copy AI Prompt + PDF Text</button>
+      <button type="button" class="btn btn-outline" onclick="copyCleanPdfTextOnly(this)">&#128196; Copy PDF Text Only</button>
+    </div>
+
+    <div class="field">
+      <label style="display:flex; justify-content:space-between; align-items:center;">
+        <span>Paste JSON Mock Here</span>
+        <button type="button" class="btn btn-outline btn-sm" onclick="pasteJsonFromClipboardToBox()">&#128203; Paste from Clipboard</button>
+      </label>
+      <textarea id="quickPasteJsonArea" class="textarea" rows="6" style="font-family:monospace; font-size:0.8rem;" placeholder='Paste the { "title": "...", "questions": [...] } JSON here...'></textarea>
+    </div>
+
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button type="button" class="btn btn-save" onclick="importQuickPastedJson(true)">Import &amp; Attend Now &#8594;</button>
+      <button type="button" class="btn btn-primary" onclick="importQuickPastedJson(false)">Save to My Mocks</button>
+    </div>
+  `;
+}
+
+function renderPdfPreview(mock, st, pr) {
+  const totalQ = mock.questions.length;
+  const isAi = !!mock._meta?.usedAi;
+  const defaultPick = isAi || mock._meta.modeLabel.includes("Structured") || mock._meta.modeLabel.includes("PYQ") ? 'first' : 'best';
+  st.style.color = 'var(--green)';
+  st.textContent = `${isAi ? '✨ Gemini AI built' : 'Extracted'} ${totalQ} Clean Questions (${mock._meta.modeLabel})!`;
+  pr.classList.remove('hidden');
+
+  const previewSampleHtml = mock.questions.slice(0, 6).map((q, i) => `
+    <div style="padding:8px 10px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:8px; font-size:0.84rem;">
+      <div style="font-weight:700; color:var(--edu-navy); margin-bottom:4px;">Q${i + 1}. <span style="font-weight:500; color:var(--muted);">[${escapeHtml(q.section)}]</span></div>
+      <div style="margin-bottom:4px; white-space:pre-line;">${escapeHtml(q.text)}</div>
+      <div style="color:#334155; font-size:0.8rem;">
+        (A) ${escapeHtml(q.options.A)} &nbsp;|&nbsp; (B) ${escapeHtml(q.options.B)} &nbsp;|&nbsp; (C) ${escapeHtml(q.options.C)} &nbsp;|&nbsp; (D) ${escapeHtml(q.options.D)}
+      </div>
+      <div style="color:var(--green); font-size:0.8rem; font-weight:700; margin-top:3px;">Ans: (${q.answer}) — <span style="font-weight:400; color:#475569;">${escapeHtml(q.explanation)}</span></div>
+    </div>
+  `).join('');
+
+  pr.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+      <div>
+        <strong style="color:var(--edu-navy); font-size:1rem;">${isAi ? '&#10024; ' : ''}${escapeHtml(mock._meta.modeLabel)}</strong>
+        <div style="font-size:0.82rem; color:#334155;">&#10003; <strong>${totalQ}</strong> Questions | &#10003; <strong>${mock.passages.length}</strong> Passages | &#10003; <strong>${mock._meta.verifiedAnswers}</strong> Verified Ans | &#10003; <strong>${mock._meta.explanationsMatched}</strong> Solutions</div>
+      </div>
+      <span id="pdfCfgMaxMarksPill" class="cat-pill" style="margin-bottom:0; font-size:0.84rem;">Max Marks: ${totalQ * mock.posMarks}</span>
+    </div>
+    <div class="builder-grid">
+      <div class="field" style="grid-column: span 2;">
+        <label>Mock Title</label>
+        <input id="pdfCfgTitle" class="input" value="${escapeHtml(mock.title)}" />
+      </div>
+      <div class="field">
+        <label>Category</label>
+        <input id="pdfCfgCategory" class="input" value="${escapeHtml(mock.category)}" />
+      </div>
+      <div class="field">
+        <label>No. of Questions (Max ${totalQ})</label>
+        <input id="pdfCfgCount" type="number" min="1" max="${totalQ}" class="input" value="${totalQ}" oninput="updatePdfCfgPreview()" />
+      </div>
+      <div class="field">
+        <label>Question Selection</label>
+        <select id="pdfCfgPickMode" class="select">
+          <option value="first" ${defaultPick === 'first' ? 'selected' : ''}>In Extracted Order (First N)</option>
+          <option value="best" ${defaultPick === 'best' ? 'selected' : ''}>Best / Good Questions (Highest Quality)</option>
+          <option value="random">Random N Questions</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Duration (Minutes)</label>
+        <input id="pdfCfgDuration" type="number" min="1" max="180" class="input" value="${mock.durationMinutes}" />
+      </div>
+      <div class="field">
+        <label>Correct Marks (+)</label>
+        <input id="pdfCfgPosMarks" type="number" step="0.5" min="0.5" class="input" value="${mock.posMarks}" oninput="updatePdfCfgPreview()" />
+      </div>
+      <div class="field">
+        <label>Negative Marks (-)</label>
+        <input id="pdfCfgNegMarks" type="number" step="0.25" min="0" class="input" value="${mock.negMarks}" />
+      </div>
+    </div>
+
+    <details style="margin: 6px 0 12px;">
+      <summary style="cursor:pointer; font-weight:700; color:var(--edu-navy); font-size:0.86rem;">Inspect Preview (First ${Math.min(6, totalQ)} of ${totalQ} Questions)</summary>
+      <div style="margin-top:8px; max-height:280px; overflow-y:auto;">${previewSampleHtml}</div>
+    </details>
+
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;">
+      <button class="btn btn-save" onclick="saveAndAttendConvertedPdf()">Save &amp; Attend Now &#8594;</button>
+      <button class="btn btn-teal" onclick="downloadConfiguredPdfMock()">&#128196; Download Mock PDF</button>
+      <button class="btn btn-primary" onclick="saveConvertedPdfOnly()">Save to My Mocks</button>
+      <button class="btn btn-outline" onclick="loadConvertedPdfInBuilder()">Edit Questions</button>
+      <button class="btn btn-outline" onclick="copyCleanPdfTextOnly(this)">&#128203; Copy Text</button>
+    </div>
+  `;
+}
+
+function updatePdfCfgPreview() {
+  if (!lastParsedPdfMock) return;
+  const maxQ = lastParsedPdfMock.questions.length;
+  const qCount = Math.min(maxQ, Math.max(1, parseInt(document.getElementById('pdfCfgCount')?.value, 10) || maxQ));
+  const pos = Math.max(0.5, parseFloat(document.getElementById('pdfCfgPosMarks')?.value) || 2);
+  const pill = document.getElementById('pdfCfgMaxMarksPill');
+  if (pill) pill.textContent = `Max Marks: ${Number((qCount * pos).toFixed(2))}`;
+}
+
+function buildConfiguredMockFromPdf() {
+  if (!lastParsedPdfMock) return null;
+  const c = structuredClone(lastParsedPdfMock);
+  delete c._meta;
+  const totalAvailable = c.questions.length;
+  const title = document.getElementById('pdfCfgTitle')?.value.trim() || c.title;
+  const category = document.getElementById('pdfCfgCategory')?.value.trim() || c.category;
+  const qCount = Math.min(totalAvailable, Math.max(1, parseInt(document.getElementById('pdfCfgCount')?.value, 10) || totalAvailable));
+  const pickMode = document.getElementById('pdfCfgPickMode')?.value || 'first';
+  const durationMinutes = Math.max(1, parseInt(document.getElementById('pdfCfgDuration')?.value, 10) || c.durationMinutes);
+  const posMarks = Math.max(0.5, parseFloat(document.getElementById('pdfCfgPosMarks')?.value) || 2);
+  const rawNeg = parseFloat(document.getElementById('pdfCfgNegMarks')?.value);
+  const negMarks = Number.isNaN(rawNeg) ? 0.5 : Math.max(0, rawNeg);
+
+  let selectedQs = c.questions.slice();
+  if (pickMode === 'best') {
+    selectedQs.sort((a, b) => (b._qualityScore || 0) - (a._qualityScore || 0) || (a._origOrder || 0) - (b._origOrder || 0));
+    selectedQs = selectedQs.slice(0, qCount).sort((a, b) => (a._origOrder || 0) - (b._origOrder || 0));
+  } else if (pickMode === 'random' && qCount < totalAvailable) {
+    for (let i = selectedQs.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [selectedQs[i], selectedQs[j]] = [selectedQs[j], selectedQs[i]];
+    }
+    selectedQs = selectedQs.slice(0, qCount);
+  } else {
+    selectedQs = selectedQs.slice(0, qCount);
+  }
+
+  selectedQs.forEach(q => { delete q._qualityScore; delete q._origOrder; delete q._hasVerifiedAnswer; });
+  const usedPassageIds = new Set(selectedQs.map(q => q.passageId).filter(Boolean));
+  const passages = (c.passages || []).filter(p => usedPassageIds.has(p.id));
+
+  return { ...c, id: `mock_pdf_${Date.now()}`, title, category, durationMinutes, posMarks, negMarks, passages, questions: selectedQs };
+}
+
+function downloadConfiguredPdfMock() { const c = buildConfiguredMockFromPdf(); if (c) exportMockObjectToPdf(c); }
+function finalizeConvertedMock() {
+  const configured = buildConfiguredMockFromPdf(); if (!configured) return null;
+  mocks.unshift(configured); saveMocks(); lastParsedPdfMock = null;
+  document.getElementById('builderPdfPreview').classList.add('hidden');
+  document.getElementById('builderPdfStatus').textContent = '';
+  return configured;
+}
+function saveAndAttendConvertedPdf() { const s = finalizeConvertedMock(); if (s) prepareExam(s.id); }
+function saveConvertedPdfOnly() { const s = finalizeConvertedMock(); if (s) { alert(`"${s.title}" saved!`); switchView('library'); } }
+function loadConvertedPdfInBuilder() {
+  const c = buildConfiguredMockFromPdf(); if (!c) return;
+  builderState = { editingId: null, passages: c.passages || [], questions: c.questions || [], editingQuestionIdx: null };
+  document.getElementById('builderHeading').textContent = 'Review & Edit Converted PDF';
+  document.getElementById('mTitle').value = c.title; document.getElementById('mCategory').value = c.category;
+  document.getElementById('mDuration').value = c.durationMinutes; document.getElementById('mPosMarks').value = c.posMarks; document.getElementById('mNegMarks').value = c.negMarks;
+  document.getElementById('mTargetQCount').value = c.questions.length;
+  renderBuilderLists(); switchBuilderMode('visual'); switchView('builder');
+}
+
+/* ==================== MOCK-FORMAT PDF GENERATOR ==================== */
+function pdfCleanText(raw) {
+  let s = String(raw ?? '');
+  s = s.replace(/<\s*br\s*\/?\s*>/gi, '\n')
+       .replace(/<\/\s*(p|div|li|h[1-6])\s*>/gi, '\n')
+       .replace(/<[^>]+>/g, '')
+       .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ')
+       .replace(/\{\{B\d+:([^}]+)\}\}/g, '$1')
+       .replace(/[\u0900-\u097F।॥]+/g, ' ')
+       .replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
+       .replace(/[—–]/g, '-').replace(/…/g, '...').replace(/•/g, '*')
+       .replace(/×/g, 'x').replace(/÷/g, '/').replace(/±/g, '+/-')
+       .replace(/≤/g, '<=').replace(/≥/g, '>=').replace(/≠/g, '!=').replace(/≈/g, '~=')
+       .replace(/²/g, '^2').replace(/³/g, '^3').replace(/°/g, ' deg').replace(/₹/g, 'Rs. ')
+       .replace(/√/g, 'sqrt').replace(/π/g, 'pi').replace(/θ/g, 'theta').replace(/Δ/g, 'Delta')
+       .replace(/α/g, 'alpha').replace(/β/g, 'beta').replace(/∑/g, 'Sum').replace(/∞/g, 'infinity');
+  return s.replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function exportMockAsPdfById(mockId) { const m = mocks.find(x => x.id === mockId); if (!m) return alert("Mock not found."); exportMockObjectToPdf(m); }
+function exportBuilderMockAsPdf() {
+  const title = document.getElementById('mTitle').value.trim() || 'Untitled Mock Test';
+  if (!builderState.questions.length) return alert("Add at least 1 question before exporting PDF.");
+  exportMockObjectToPdf({ title, category: document.getElementById('mCategory').value.trim() || 'SSC English', durationMinutes: Math.max(1, parseInt(document.getElementById('mDuration').value, 10) || 15), posMarks: Math.max(0.5, parseFloat(document.getElementById('mPosMarks').value) || 2), negMarks: Math.max(0, parseFloat(document.getElementById('mNegMarks').value) || 0), passages: builderState.passages, questions: builderState.questions });
+}
+
+function exportMockObjectToPdf(mock) {
+  if (!mock || !mock.questions || !mock.questions.length) return alert("No questions to export.");
+  if (!window.jspdf || !window.jspdf.jsPDF) { exportMockViaPrintFallback(mock); return; }
+
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const pageW = 210, margin = 14, maxW = pageW - margin * 2, pageBottom = 280;
+  let y = 16;
+
+  function ensureSpace(needed = 10) { if (y + needed > pageBottom) { doc.addPage(); y = 16; } }
+  function writeWrapped(text, fontSize = 10, style = 'normal', color = [15, 23, 42], x = margin, width = maxW, lineH = 4.8) {
+    doc.setFont('helvetica', style); doc.setFontSize(fontSize); doc.setTextColor(color[0], color[1], color[2]);
+    const lines = doc.splitTextToSize(pdfCleanText(text), width);
+    for (const ln of lines) { ensureSpace(lineH + 1); doc.text(ln, x, y); y += lineH; }
+  }
+
+  doc.setFillColor(11, 60, 111); doc.roundedRect(margin, y - 4, maxW, 24, 2, 2, 'F');
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.setTextColor(255, 255, 255);
+  doc.text('LITHIUM - MOCK TEST PAPER', margin + 4, y + 3);
+  doc.setFontSize(10); doc.text(pdfCleanText(mock.title).slice(0, 72), margin + 4, y + 10);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);
+  const maxMarks = Number((mock.questions.length * mock.posMarks).toFixed(2));
+  doc.text(`Category: ${pdfCleanText(mock.category || 'SSC')}  |  Questions: ${mock.questions.length}  |  Time: ${mock.durationMinutes} Mins  |  Marks: +${mock.posMarks} / -${mock.negMarks}  |  Max: ${maxMarks}`, margin + 4, y + 16);
+  y += 26;
+
+  const printedPassages = new Set();
+  mock.questions.forEach((q, idx) => {
+    if (q.passageId && !printedPassages.has(q.passageId)) {
+      const p = (mock.passages || []).find(px => px.id === q.passageId);
+      if (p) {
+        printedPassages.add(q.passageId); ensureSpace(22);
+        doc.setDrawColor(147, 197, 253); doc.setFillColor(241, 245, 249); doc.roundedRect(margin, y, maxW, 7, 1.5, 1.5, 'FD');
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(11, 60, 111);
+        doc.text(`PASSAGE: ${pdfCleanText(p.title)}`, margin + 3, y + 4.8); y += 10;
+        writeWrapped(p.content, 9.5, 'normal', [30, 41, 59], margin + 2, maxW - 4, 4.5); y += 4;
+      }
+    }
+    ensureSpace(24);
+    const secTag = q.section ? ` [${pdfCleanText(q.section)}]` : '';
+    writeWrapped(`Q${idx + 1}.${secTag}`, 10, 'bold', [11, 60, 111], margin, maxW, 4.8);
+    writeWrapped(stripExportedSectionTag(q.text), 10, 'normal', [15, 23, 42], margin, maxW, 4.8); y += 1;
+    ['A', 'B', 'C', 'D'].forEach(k => writeWrapped(`(${k}) ${q.options?.[k] || ''}`, 9.5, 'normal', [30, 41, 59], margin + 4, maxW - 4, 4.5));
+    y += 3.5;
+  });
+
+  doc.addPage(); y = 16;
+  doc.setFillColor(11, 60, 111); doc.roundedRect(margin, y - 4, maxW, 12, 2, 2, 'F');
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(255, 255, 255);
+  doc.text('ANSWER KEY & DETAILED SOLUTIONS', margin + 4, y + 3.5); y += 14;
+
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(15, 23, 42);
+  const colW = maxW / 5;
+  for (let i = 0; i < mock.questions.length; i += 5) {
+    ensureSpace(7);
+    for (let c = 0; c < 5 && i + c < mock.questions.length; c++) doc.text(`${i + c + 1}. (${mock.questions[i + c].answer || 'A'})`, margin + c * colW, y);
+    y += 6;
+  }
+  y += 5;
+  mock.questions.forEach((q, idx) => {
+    ensureSpace(16);
+    writeWrapped(`Q${idx + 1}. Correct Answer: (${q.answer || 'A'})`, 10, 'bold', [22, 101, 52], margin, maxW, 4.8);
+    writeWrapped(`Solution: ${q.explanation || 'No explanation provided.'}`, 9.5, 'normal', [51, 65, 85], margin + 3, maxW - 3, 4.5);
+    y += 2.5;
+  });
+
+  const totalPages = doc.internal.getNumberOfPages();
+  for (let i = 1; i <= totalPages; i++) {
+    doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(100, 116, 139);
+    doc.text(`LITHIUM SSC CBT Portal  |  Page ${i} of ${totalPages}`, margin, 290);
+  }
+  const safeName = pdfCleanText(mock.title).replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 50) || 'LITHIUM_Mock';
+  doc.save(`${safeName}.pdf`);
+}
+
+function exportMockViaPrintFallback(mock) {
+  const w = window.open('', '_blank');
+  if (!w) return alert("Popup blocked. Allow popups or connect online once so LITHIUM caches the PDF generator.");
+  const maxMarks = Number((mock.questions.length * mock.posMarks).toFixed(2));
+  const qHtml = mock.questions.map((q, i) => `<div style="margin-bottom:14px; page-break-inside:avoid;"><div><strong>Q${i + 1}.</strong> ${escapeHtml(pdfCleanText(stripExportedSectionTag(q.text)))}</div><div style="margin-left:14px; margin-top:4px;"><div>(A) ${escapeHtml(pdfCleanText(q.options?.A))}</div><div>(B) ${escapeHtml(pdfCleanText(q.options?.B))}</div><div>(C) ${escapeHtml(pdfCleanText(q.options?.C))}</div><div>(D) ${escapeHtml(pdfCleanText(q.options?.D))}</div></div></div>`).join('');
+  const ansHtml = mock.questions.map((q, i) => `<p><strong>Q${i + 1}: (${q.answer})</strong> — ${escapeHtml(pdfCleanText(q.explanation || ''))}</p>`).join('');
+  w.document.write(`<!DOCTYPE html><html><head><title>${escapeHtml(mock.title)}</title><style>body{font-family:Arial,sans-serif;padding:24px;line-height:1.5;}h1{color:#0b3c6f;margin-bottom:4px;}.meta{color:#475569;margin-bottom:18px;border-bottom:2px solid #0b3c6f;padding-bottom:8px;}</style></head><body><h1>${escapeHtml(mock.title)}</h1><div class="meta">${mock.questions.length} Qs | ${mock.durationMinutes} Mins | +${mock.posMarks} / -${mock.negMarks} | Max: ${maxMarks}</div>${qHtml}<hr style="page-break-before:always;"/><h2>Answer Key &amp; Solutions</h2>${ansHtml}<script>window.print();<\/script></body></html>`);
+  w.document.close();
+}
